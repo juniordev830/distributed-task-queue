@@ -89,7 +89,7 @@ depois de perder seu lease: seu ACK será recusado, mas efeitos externos
 precisam ser idempotentes no sistema consumidor.
 
 `TaskQueueWorker.drain` executa um lote sequencial; `parallel` usa um
-`ExecutorService` fornecido pelo chamador. Nenhum handler é executado sob
+`ExecutorService` fornecido pelo chamador. Se o executor lançar `RejectedExecutionException`, os trabalhos que ele não aceitou voltam à fila sem gastar uma tentativa, respeitando a validade original. Os já aceitos continuam, e a exceção é reportada ao chamador. O executor deve sinalizar rejeição em vez de descartar tarefas silenciosamente. Nenhum handler é executado sob
 o lock interno da fila. `TaskQueueReports` exporta CSV com proteção contra
 fórmulas de planilha, JSON com escaping, trilha de auditoria e métricas
 compatíveis com Prometheus.

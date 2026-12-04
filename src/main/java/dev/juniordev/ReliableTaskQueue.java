@@ -243,6 +243,30 @@ public final class ReliableTaskQueue {
         return List.copyOf(leases);
     }
 
+    /**
+     * Return claims the worker could not dispatch. Preserve order and do not
+     * charge a handler attempt. A claim already reclaimed or cancelled is ignored.
+     */
+    synchronized void returnUnstarted(List<Lease> leases) {
+        long now = clock.millis();
+        for (Lease lease : leases) {
+            Entry entry = currentLease(lease.id(), lease.token());
+            if (entry == null) {
+                continue;
+            }
+            entry.attempts--;
+            entry.leaseUntil = null;
+            entry.token = null;
+            entry.changedAt = now;
+            if (entry.expiresAt != null && now >= entry.expiresAt) {
+                terminal(entry, State.EXPIRED, "TTL_EXPIRED");
+            } else {
+                entry.state = State.READY;
+                event(entry, "DISPATCH_REJECTED", "no handler attempt");
+            }
+        }
+    }
+
     public synchronized boolean acknowledge(String id, String token) {
         sweepInternal(clock.millis());
         Entry entry = currentLease(id, token);
