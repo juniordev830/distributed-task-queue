@@ -7,6 +7,9 @@ import java.time.Duration;
 import java.util.List;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
+import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.SynchronousQueue;
+import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 
@@ -112,6 +115,58 @@ class TaskQueueWorkerReportsTest {
             executor.shutdownNow();
             assertTrue(executor.awaitTermination(5, TimeUnit.SECONDS));
         }
+    }
+
+    @Test
+    void executorShutdownLeavesUnstartedJobsReadyWithoutAnAttempt() throws Exception {
+        var q = queue(1);
+        q.submit(ReliableTaskQueue.Request.immediate("first", "first payload"));
+        q.submit(ReliableTaskQueue.Request.immediate("second", "second payload"));
+        var executor = Executors.newSingleThreadExecutor();
+        executor.shutdown();
+        assertTrue(executor.awaitTermination(5, TimeUnit.SECONDS));
+        assertThrows(RejectedExecutionException.class,
+                () -> TaskQueueWorker.parallel(q, payload -> fail("handler ran"), executor, 2));
+
+        assertEquals(2, q.stats().ready());
+        assertEquals(0, q.stats().leased());
+        assertEquals(0, q.stats().retries());
+        assertEquals(0, q.stats().leaseTimeouts());
+        assertEquals(0, q.inspect("first").orElseThrow().attempts());
+        var results = TaskQueueWorker.drain(q, payload -> {}, 2).attempts();
+        assertEquals(List.of("first", "second"), results.stream().map(TaskQueueWorker.Attempt::id).toList());
+        assertTrue(results.stream().allMatch(a -> a.succeeded() && a.attempt() == 1));
+    }
+
+    @Test
+    void partialRejectionLeavesAcceptedWorkAloneAndReturnsTheRest() throws Exception {
+        var q = queue(1);
+        for (var id : List.of("first", "second", "third")) {
+            q.submit(ReliableTaskQueue.Request.immediate(id, "payload"));
+        }
+        var executor = new ThreadPoolExecutor(1, 1, 0, TimeUnit.SECONDS,
+                new SynchronousQueue<>(), new ThreadPoolExecutor.AbortPolicy());
+        var release = new CountDownLatch(1);
+        var calls = new AtomicInteger();
+        try {
+            assertThrows(RejectedExecutionException.class,
+                    () -> TaskQueueWorker.parallel(q, payload -> {
+                        calls.incrementAndGet();
+                        release.await();
+                    }, executor, 3));
+            assertEquals(ReliableTaskQueue.State.LEASED, q.inspect("first").orElseThrow().state());
+            assertEquals(2, q.stats().ready());
+            for (var id : List.of("second", "third")) {
+                assertEquals(0, q.inspect(id).orElseThrow().attempts());
+            }
+        } finally {
+            release.countDown();
+            executor.shutdown();
+            assertTrue(executor.awaitTermination(5, TimeUnit.SECONDS));
+        }
+        assertEquals(1, calls.get());
+        assertEquals(ReliableTaskQueue.State.SUCCEEDED, q.inspect("first").orElseThrow().state());
+        assertEquals(2, TaskQueueWorker.drain(q, payload -> {}, 2).successes());
     }
 
     @Test

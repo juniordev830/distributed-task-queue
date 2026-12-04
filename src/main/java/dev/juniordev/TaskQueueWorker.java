@@ -6,6 +6,7 @@ import java.util.Objects;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Future;
+import java.util.concurrent.RejectedExecutionException;
 
 /**
  * Runs caller-provided handlers without holding any queue lock.
@@ -119,8 +120,13 @@ public final class TaskQueueWorker {
         }
         List<ReliableTaskQueue.Lease> leases = queue.claimBatch(parallelism);
         List<Future<Attempt>> futures = new ArrayList<>();
-        for (ReliableTaskQueue.Lease lease : leases) {
-            futures.add(executor.submit(() -> execute(queue, handler, lease)));
+        try {
+            for (ReliableTaskQueue.Lease lease : leases) {
+                futures.add(executor.submit(() -> execute(queue, handler, lease)));
+            }
+        } catch (RejectedExecutionException rejected) {
+            queue.returnUnstarted(leases.subList(futures.size(), leases.size()));
+            throw rejected;
         }
         List<Attempt> attempts = new ArrayList<>();
         for (Future<Attempt> future : futures) {
