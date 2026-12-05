@@ -130,3 +130,17 @@ Veja o [roteiro de testes e manutenção](docs/GUIA_DE_VALIDACAO.md) para valida
 ## Código e roteiro de estudo
 
 Como evitar que um resultado atrasado conclua uma tarefa já atribuída a outro processamento? O [guia de engenharia reversa](docs/ENGENHARIA_REVERSA.md) reúne o mapa dos módulos e uma pergunta técnica baseada no projeto.
+
+
+## Disponibilidade operacional
+
+`queue.readiness()` separa tarefas que `claim()` pode retirar **agora** (`claimable`), tarefas agendadas (`scheduled`) e tarefas cujo
+TTL terminará antes que o retry fique disponível
+(`expiringBeforeAvailable`). `nextAvailableAtMillis` é o próximo horário
+elegível entre tarefas agendadas, em UTC epoch ms, ou `null` quando não há.
+
+`TaskQueueReports.readinessJson(queue.readiness())` retorna apenas esses
+totais e o horário, sem IDs, payloads, erros ou tokens. A leitura aplica
+a expiração normal da fila, mas não reserva tarefas. Se houver outras
+operações depois da leitura, o resultado pode ficar desatualizado.
+Veja a [especificação](docs/specs/001-fila-disponibilidade.md).
