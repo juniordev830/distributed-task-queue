@@ -110,6 +110,19 @@ public final class TaskQueueReports {
         return out.append(']').toString();
     }
 
+    public static String readinessJson(ReliableTaskQueue.Readiness readiness) {
+        Objects.requireNonNull(readiness, "readiness");
+        StringBuilder out = new StringBuilder("{");
+        number(out, "claimable", readiness.claimable());
+        out.append(',');
+        number(out, "scheduled", readiness.scheduled());
+        out.append(',');
+        number(out, "expiringBeforeAvailable", readiness.expiringBeforeAvailable());
+        out.append(',');
+        nullableNumber(out, "nextAvailableAtMillis", readiness.nextAvailableAtMillis());
+        return out.append('}').toString();
+    }
+
     public static String statsJson(ReliableTaskQueue.Stats stats) {
         Objects.requireNonNull(stats, "stats");
         StringBuilder out = new StringBuilder("{");

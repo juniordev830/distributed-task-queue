@@ -99,6 +99,10 @@ public final class ReliableTaskQueue {
         }
     }
 
+    /** Aggregate availability only; does not expose individual tasks. */
+    public record Readiness(int claimable, int scheduled, int expiringBeforeAvailable,
+                            Long nextAvailableAtMillis) {}
+
     private static final class Entry {
         private final String id;
         private final String payload;
@@ -466,6 +470,27 @@ public final class ReliableTaskQueue {
 
     public synchronized List<Event> history(String id) {
         return events.stream().filter(event -> event.id().equals(id)).toList();
+    }
+
+    public synchronized Readiness readiness() {
+        long now = clock.millis();
+        sweepInternal(now);
+        int claimable = 0;
+        int scheduled = 0;
+        int expiring = 0;
+        Long next = null;
+        for (Entry entry : entries.values()) {
+            if (entry.state != State.READY) continue;
+            if (entry.expiresAt != null && entry.expiresAt <= entry.availableAt) {
+                expiring++;
+            } else if (entry.availableAt <= now) {
+                claimable++;
+            } else {
+                scheduled++;
+                if (next == null || entry.availableAt < next) next = entry.availableAt;
+            }
+        }
+        return new Readiness(claimable, scheduled, expiring, next);
     }
 
     public synchronized Stats stats() {
