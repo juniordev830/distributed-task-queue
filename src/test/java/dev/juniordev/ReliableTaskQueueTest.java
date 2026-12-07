@@ -339,6 +339,18 @@ class ReliableTaskQueueTest {
     }
 
     @Test
+    void terminalRetentionKeepsEntriesWhenCutoffWouldUnderflow() {
+        MutableClock clock = new MutableClock();
+        clock.time.set(-2L);
+        ReliableTaskQueue q = queue(clock);
+        q.submit(ReliableTaskQueue.Request.immediate("done", "payload"));
+        assertTrue(q.cancel("done"));
+        assertEquals(0, q.purgeTerminal(Duration.ofMillis(Long.MAX_VALUE)));
+        assertEquals(ReliableTaskQueue.State.CANCELLED, q.inspect("done").orElseThrow().state());
+        assertEquals(1, q.purgeTerminal(Duration.ZERO));
+    }
+
+    @Test
     void errorMessagesAreSanitizedAndTruncated() {
         MutableClock clock = new MutableClock();
         ReliableTaskQueue q = queue(clock);
