@@ -521,7 +521,14 @@ public final class ReliableTaskQueue {
             throw new IllegalArgumentException("olderThan must not be negative");
         }
         sweepInternal(clock.millis());
-        long threshold = clock.millis() - olderThan.toMillis();
+        long retentionMillis = olderThan.toMillis();
+        final long threshold;
+        try {
+            threshold = Math.subtractExact(clock.millis(), retentionMillis);
+        } catch (ArithmeticException underflow) {
+            // The cutoff precedes every representable task timestamp.
+            return 0;
+        }
         int before = entries.size();
         entries.values().removeIf(entry ->
                 entry.state != State.READY && entry.state != State.LEASED
