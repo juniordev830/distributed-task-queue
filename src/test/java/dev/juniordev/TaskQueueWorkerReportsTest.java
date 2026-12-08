@@ -7,6 +7,7 @@ import java.time.Duration;
 import java.util.List;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
+import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.SynchronousQueue;
 import java.util.concurrent.ThreadPoolExecutor;
@@ -194,6 +195,102 @@ class TaskQueueWorkerReportsTest {
             executor.shutdownNow();
             assertTrue(executor.awaitTermination(5, TimeUnit.SECONDS));
         }
+    }
+
+    @Test
+    void workerDoesNotStartExpiredOrCancelledClaims() {
+        var clock = new ReliableTaskQueueTest.MutableClock();
+        var q = queueWithShortLease(clock);
+        q.submit(new ReliableTaskQueue.Request("expires", "fictício", 0,
+                Duration.ZERO, Duration.ofMillis(50)));
+        var expires = q.claim().orElseThrow();
+        clock.advance(50);
+        var calls = new AtomicInteger();
+        assertEquals(TaskQueueWorker.Outcome.STALE,
+                TaskQueueWorker.execute(q, payload -> calls.incrementAndGet(), expires).outcome());
+        assertEquals(0, calls.get());
+        assertEquals(ReliableTaskQueue.State.EXPIRED, q.inspect("expires").orElseThrow().state());
+
+        q.submit(ReliableTaskQueue.Request.immediate("cancelled", "fictício"));
+        var cancelled = q.claim().orElseThrow();
+        assertTrue(q.cancel(cancelled.id()));
+        assertEquals(TaskQueueWorker.Outcome.STALE, TaskQueueWorker.execute(
+                q, payload -> calls.incrementAndGet(), cancelled).outcome());
+        assertEquals(0, calls.get());
+    }
+
+    @Test
+    void workerRejectsTimedOutClaimBeforeAndAfterReassignment() {
+        var clock = new ReliableTaskQueueTest.MutableClock();
+        var q = queueWithShortLease(clock);
+        q.submit(ReliableTaskQueue.Request.immediate("preparo", "fictício"));
+        var original = q.claim().orElseThrow();
+        clock.advance(100);
+        var calls = new AtomicInteger();
+        assertEquals(TaskQueueWorker.Outcome.STALE, TaskQueueWorker.execute(
+                q, payload -> calls.incrementAndGet(), original).outcome());
+        assertEquals(0, calls.get());
+
+        var reassigned = q.claim().orElseThrow();
+        assertEquals(original.id(), reassigned.id());
+        assertEquals(2, reassigned.attempt());
+        assertNotEquals(original.token(), reassigned.token());
+        assertEquals(TaskQueueWorker.Outcome.STALE, TaskQueueWorker.execute(
+                q, payload -> calls.incrementAndGet(), original).outcome());
+        assertEquals(TaskQueueWorker.Outcome.SUCCEEDED,
+                TaskQueueWorker.execute(q, payload -> {
+                    assertFalse(Thread.holdsLock(q));
+                    calls.incrementAndGet();
+                }, reassigned).outcome());
+        assertEquals(1, calls.get());
+        assertEquals(1, q.stats().succeeded());
+    }
+
+    @Test
+    void parallelSkipsAClaimThatExpiredWaitingForExecutor() throws Exception {
+        var clock = new ReliableTaskQueueTest.MutableClock();
+        var q = queueWithShortLease(clock);
+        q.submit(new ReliableTaskQueue.Request("na-fila", "fictício", 0,
+                Duration.ZERO, Duration.ofMillis(50)));
+        var dispatch = new CountDownLatch(1);
+        var release = new CountDownLatch(1);
+        var calls = new AtomicInteger();
+        var submissions = new AtomicInteger();
+        var worker = new ThreadPoolExecutor(1, 1, 0, TimeUnit.SECONDS,
+                new LinkedBlockingQueue<>()) {
+            @Override public void execute(Runnable task) {
+                super.execute(task);
+                if (submissions.incrementAndGet() == 2) dispatch.countDown();
+            }
+        };
+        var coordinator = Executors.newSingleThreadExecutor();
+        try {
+            var blocker = worker.submit(() -> {
+                assertTrue(release.await(5, TimeUnit.SECONDS));
+                return null;
+            });
+            var result = coordinator.submit(() ->
+                    TaskQueueWorker.parallel(q, payload -> calls.incrementAndGet(), worker, 1));
+            assertTrue(dispatch.await(5, TimeUnit.SECONDS));
+            clock.advance(50);
+            release.countDown();
+            blocker.get(5, TimeUnit.SECONDS);
+            var batch = result.get(5, TimeUnit.SECONDS);
+            assertEquals(1, batch.stale());
+            assertEquals(0, calls.get());
+            assertEquals(ReliableTaskQueue.State.EXPIRED,
+                    q.inspect("na-fila").orElseThrow().state());
+        } finally {
+            release.countDown();
+            coordinator.shutdownNow();
+            worker.shutdownNow();
+        }
+    }
+
+    private static ReliableTaskQueue queueWithShortLease(Clock clock) {
+        return new ReliableTaskQueue(new ReliableTaskQueue.Config(
+                50, 3, Duration.ofMillis(100), Duration.ZERO,
+                Duration.ZERO, 500, 100), clock);
     }
 
     @Test

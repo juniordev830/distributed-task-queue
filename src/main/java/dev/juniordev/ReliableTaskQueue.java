@@ -271,6 +271,16 @@ public final class ReliableTaskQueue {
         }
     }
 
+    // Read only this claim. Normal queue operations still apply expiration and retries.
+    synchronized boolean isCurrentLease(String id, String token) {
+        Entry entry = currentLease(id, token);
+        if (entry == null) {
+            return false;
+        }
+        long now = clock.millis();
+        return now < entry.leaseUntil && (entry.expiresAt == null || now < entry.expiresAt);
+    }
+
     public synchronized boolean acknowledge(String id, String token) {
         sweepInternal(clock.millis());
         Entry entry = currentLease(id, token);
