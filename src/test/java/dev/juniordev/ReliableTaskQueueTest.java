@@ -271,6 +271,38 @@ class ReliableTaskQueueTest {
     }
 
     @Test
+    void claimedDeadlineUsesRemainingTtlAndRejectsAckAtThatInstant() {
+        MutableClock clock = new MutableClock();
+        ReliableTaskQueue q = queue(clock);
+        long start = clock.millis();
+        q.submit(new ReliableTaskQueue.Request("draft", "classify-sample", 0,
+                Duration.ofMillis(75), Duration.ofMillis(100)));
+        clock.advance(75);
+        var lease = q.claim().orElseThrow();
+        assertEquals(start + 100, lease.deadlineMillis());
+        clock.advance(25);
+        assertFalse(q.acknowledge(lease.id(), lease.token()));
+        assertEquals(ReliableTaskQueue.State.EXPIRED, q.inspect(lease.id()).orElseThrow().state());
+    }
+
+    @Test
+    void batchReportsVisibilityForLongerOrAbsentTtlAndCapsShortTtl() {
+        MutableClock clock = new MutableClock();
+        ReliableTaskQueue q = queue(clock);
+        long now = clock.millis();
+        q.submit(ReliableTaskQueue.Request.immediate("first", "count-items"));
+        q.submit(new ReliableTaskQueue.Request("second", "sort-items", 0,
+                Duration.ZERO, Duration.ofSeconds(1)));
+        q.submit(new ReliableTaskQueue.Request("third", "format-items", 0,
+                Duration.ZERO, Duration.ofMillis(60)));
+        var leases = q.claimBatch(3);
+        assertEquals(List.of(now + 200, now + 200, now + 60),
+                leases.stream().map(ReliableTaskQueue.Lease::deadlineMillis).toList());
+        clock.advance(59);
+        assertTrue(q.acknowledge(leases.get(2).id(), leases.get(2).token()));
+    }
+
+    @Test
     void ttlExpiresLeasedJobAndInvalidatesToken() {
         MutableClock clock = new MutableClock();
         ReliableTaskQueue q = queue(clock);

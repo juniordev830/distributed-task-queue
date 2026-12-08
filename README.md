@@ -83,6 +83,8 @@ System.out.println(TaskQueueReports.prometheus(queue.stats()));
 
 O backoff é limitado por `maxBackoff` e não cria threads de espera.
 Tarefas atrasadas ficam disponíveis quando um consumidor chama `claim`.
+O prazo devolvido em `Lease.deadlineMillis()` é o menor entre o fim da
+visibilidade e o TTL restante da tarefa, inclusive em `claimBatch()`.
 A expiração de leases é detectada em `sweep` ou na próxima operação; não
 há processo em segundo plano. Um worker demorado pode continuar executando
 depois de perder seu lease: seu ACK será recusado, mas efeitos externos

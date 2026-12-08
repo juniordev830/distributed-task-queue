@@ -224,7 +224,7 @@ public final class ReliableTaskQueue {
         candidate.state = State.LEASED;
         candidate.attempts++;
         candidate.token = UUID.randomUUID().toString();
-        candidate.leaseUntil = plus(now, config.visibilityTimeout().toMillis());
+        candidate.leaseUntil = leaseDeadline(candidate, now, config.visibilityTimeout().toMillis());
         candidate.changedAt = now;
         deliveries++;
         event(candidate, "CLAIMED", "attempt=" + candidate.attempts);
@@ -319,10 +319,7 @@ public final class ReliableTaskQueue {
         if (entry == null) {
             return false;
         }
-        long until = plus(now, extension.toMillis());
-        if (entry.expiresAt != null) {
-            until = Math.min(until, entry.expiresAt);
-        }
+        long until = leaseDeadline(entry, now, extension.toMillis());
         if (until <= now) {
             return false;
         }
@@ -422,6 +419,11 @@ public final class ReliableTaskQueue {
             delay = delay > maximum / 2 ? maximum : delay * 2;
         }
         return Math.min(delay, maximum);
+    }
+
+    private static long leaseDeadline(Entry entry, long now, long durationMillis) {
+        long deadline = plus(now, durationMillis);
+        return entry.expiresAt == null ? deadline : Math.min(deadline, entry.expiresAt);
     }
 
     private static long plus(long now, long millis) {
