@@ -86,9 +86,11 @@ Tarefas atrasadas ficam disponíveis quando um consumidor chama `claim`.
 O prazo devolvido em `Lease.deadlineMillis()` é o menor entre o fim da
 visibilidade e o TTL restante da tarefa, inclusive em `claimBatch()`.
 A expiração de leases é detectada em `sweep` ou na próxima operação; não
-há processo em segundo plano. Um worker demorado pode continuar executando
-depois de perder seu lease: seu ACK será recusado, mas efeitos externos
-precisam ser idempotentes no sistema consumidor.
+há processo em segundo plano. Antes de chamar o handler, o worker confere
+se o lease ainda é válido. Se já estiver vencido, cancelado ou reatribuído,
+retorna `STALE` sem executar o handler. A fila não impede que o lease se
+torne inválido após a verificação nem interrompe um handler em andamento:
+o ACK será recusado e efeitos externos precisam continuar idempotentes.
 
 `TaskQueueWorker.drain` executa um lote sequencial; `parallel` usa um
 `ExecutorService` fornecido pelo chamador. Se o executor lançar `RejectedExecutionException`, os trabalhos que ele não aceitou voltam à fila sem gastar uma tentativa, respeitando a validade original. Os já aceitos continuam, e a exceção é reportada ao chamador. O executor deve sinalizar rejeição em vez de descartar tarefas silenciosamente. Nenhum handler é executado sob
