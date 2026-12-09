@@ -4,6 +4,9 @@ import org.junit.jupiter.api.Test;
 
 import java.time.Clock;
 import java.time.Duration;
+import java.time.Instant;
+import java.time.ZoneOffset;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
@@ -21,6 +24,46 @@ class TaskQueueWorkerReportsTest {
         return new ReliableTaskQueue(new ReliableTaskQueue.Config(
                 50, attempts, Duration.ofSeconds(5), Duration.ZERO,
                 Duration.ZERO, 500, 100), Clock.systemUTC());
+    }
+
+    @Test
+    void interruptedHandlerStopsDrainAndPreservesRemainingJob() {
+        var q = new ReliableTaskQueue(new ReliableTaskQueue.Config(
+                50, 2, Duration.ofSeconds(5), Duration.ofSeconds(1),
+                Duration.ofSeconds(1), 500, 100), Clock.fixed(Instant.EPOCH, ZoneOffset.UTC));
+        q.submit(ReliableTaskQueue.Request.immediate("first", "first"));
+        q.submit(ReliableTaskQueue.Request.immediate("next", "next"));
+        var calls = new ArrayList<String>();
+        try {
+            var batch = TaskQueueWorker.drain(q, payload -> {
+                calls.add(payload);
+                if (payload.equals("first")) throw new InterruptedException("stop");
+            }, 2);
+            assertEquals(List.of("first"), calls);
+            assertTrue(Thread.currentThread().isInterrupted());
+            assertEquals(1, batch.size());
+            assertEquals(TaskQueueWorker.Outcome.RETRY_SCHEDULED, batch.attempts().get(0).outcome());
+            assertEquals(1, q.inspect("first").orElseThrow().attempts());
+            assertEquals(0, q.inspect("next").orElseThrow().attempts());
+        } finally {
+            Thread.interrupted();
+        }
+        assertEquals("next", TaskQueueWorker.processOne(q, calls::add).id());
+        assertEquals(List.of("first", "next"), calls);
+    }
+
+    @Test
+    void drainDoesNotReserveJobsWhenAlreadyInterrupted() {
+        var q = queue(2);
+        q.submit(ReliableTaskQueue.Request.immediate("waiting", "waiting"));
+        try {
+            Thread.currentThread().interrupt();
+            assertEquals(0, TaskQueueWorker.drain(q, payload -> fail("unexpected handler"), 1).size());
+            assertTrue(Thread.currentThread().isInterrupted());
+            assertEquals(0, q.inspect("waiting").orElseThrow().attempts());
+        } finally {
+            Thread.interrupted();
+        }
     }
 
     @Test

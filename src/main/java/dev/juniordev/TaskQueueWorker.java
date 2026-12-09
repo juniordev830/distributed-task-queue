@@ -76,9 +76,15 @@ public final class TaskQueueWorker {
         } catch (Exception error) {
             String message = error.getClass().getSimpleName()
                     + (error.getMessage() == null ? "" : ": " + error.getMessage());
-            ReliableTaskQueue.FailureOutcome result =
-                    queue.fail(lease.id(), lease.token(), message);
-            return new Attempt(lease.id(), lease.attempt(), map(result), message);
+            try {
+                ReliableTaskQueue.FailureOutcome result =
+                        queue.fail(lease.id(), lease.token(), message);
+                return new Attempt(lease.id(), lease.attempt(), map(result), message);
+            } finally {
+                if (error instanceof InterruptedException) {
+                    Thread.currentThread().interrupt();
+                }
+            }
         }
     }
 
@@ -98,7 +104,7 @@ public final class TaskQueueWorker {
             throw new IllegalArgumentException("maxJobs must be 1..10000");
         }
         List<Attempt> attempts = new ArrayList<>();
-        for (int i = 0; i < maxJobs; i++) {
+        for (int i = 0; i < maxJobs && !Thread.currentThread().isInterrupted(); i++) {
             Attempt attempt = processOne(queue, handler);
             if (attempt.outcome() == Outcome.NO_JOB) {
                 break;

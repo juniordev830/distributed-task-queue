@@ -92,7 +92,10 @@ retorna `STALE` sem executar o handler. A fila não impede que o lease se
 torne inválido após a verificação nem interrompe um handler em andamento:
 o ACK será recusado e efeitos externos precisam continuar idempotentes.
 
-`TaskQueueWorker.drain` executa um lote sequencial; `parallel` usa um
+`TaskQueueWorker.drain` executa um lote sequencial e para de reservar tarefas
+quando a thread é interrompida. Se o handler lançar `InterruptedException`,
+a tentativa segue a política normal de falha e a flag de interrupção é
+restaurada depois. `parallel` usa um
 `ExecutorService` fornecido pelo chamador. Se o executor lançar `RejectedExecutionException`, os trabalhos que ele não aceitou voltam à fila sem gastar uma tentativa, respeitando a validade original. Os já aceitos continuam, e a exceção é reportada ao chamador. O executor deve sinalizar rejeição em vez de descartar tarefas silenciosamente. Nenhum handler é executado sob
 o lock interno da fila. `TaskQueueReports` exporta CSV com proteção contra
 fórmulas de planilha, JSON com escaping, trilha de auditoria e métricas
