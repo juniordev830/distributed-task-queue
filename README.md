@@ -10,6 +10,10 @@ Fila de tarefas em Java 17 com política de tentativas, estados `SUCCESS`, `RETR
 
 ## Como executar e testar
 
+Requer um JDK 17 e Maven. A fila é uma biblioteca, não um servidor nem
+um processo de segundo plano. Para ver uma tarefa passar de pronta a concluída,
+execute a [demonstração local abaixo](#primeira-tarefa-local).
+
 ```bash
 mvn -B test
 ```
@@ -44,26 +48,56 @@ expiração por TTL, identificadores idempotentes, tentativas com backoff expone
 leases com tokens exclusivos, confirmação, cancelamento e reprocessamento manual de
 dead letters. O relógio é injetável para testes determinísticos.
 
-```java
+### Primeira tarefa local
+
+Na raiz do repositório, copie o bloco para um shell Bash. Ele compila as
+classes da fila em um diretório temporário e executa uma tarefa fictícia, sem
+instalar dependências nem iniciar serviços externos.
+
+```bash
+(
+  set -e
+  demo_dir=$(mktemp -d)
+  trap 'rm -rf -- "$demo_dir"' EXIT
+  javac --release 17 -d "$demo_dir" src/main/java/dev/juniordev/*.java
+
+  cat > "$demo_dir/QueueDemo.java" <<'JAVA'
 import dev.juniordev.ReliableTaskQueue;
 import dev.juniordev.TaskQueueWorker;
-import dev.juniordev.TaskQueueReports;
 import java.time.Clock;
 import java.time.Duration;
 
-var settings = new ReliableTaskQueue.Config(
-    1000, 3, Duration.ofSeconds(30), Duration.ofSeconds(1),
-    Duration.ofMinutes(2), 4096, 1000);
-var queue = new ReliableTaskQueue(settings, Clock.systemUTC());
+class QueueDemo {
+    public static void main(String[] args) {
+        var settings = new ReliableTaskQueue.Config(
+            10, 3, Duration.ofSeconds(30), Duration.ofSeconds(1),
+            Duration.ofMinutes(2), 4096, 100);
+        var queue = new ReliableTaskQueue(settings, Clock.systemUTC());
 
-queue.submit(new ReliableTaskQueue.Request(
-    "email-42", "enviar-notificacao", 10, Duration.ZERO, Duration.ofMinutes(5)));
-var attempt = TaskQueueWorker.processOne(queue, payload -> {
-    System.out.println("Processando " + payload);
-});
-System.out.println(attempt.outcome());
-System.out.println(TaskQueueReports.prometheus(queue.stats()));
+        queue.submit(new ReliableTaskQueue.Request(
+            "demo-01", "gerar-relatorio-ficticio", 10, Duration.ZERO, Duration.ofMinutes(5)));
+        System.out.println("Prontas antes: " + queue.stats().ready());
+        var attempt = TaskQueueWorker.processOne(queue, System.out::println);
+        System.out.println("Resultado: " + attempt.outcome());
+        System.out.println("Concluídas: " + queue.stats().succeeded());
+    }
+}
+JAVA
+  java -cp "$demo_dir" "$demo_dir/QueueDemo.java"
+)
 ```
+
+Saída esperada:
+
+```text
+Prontas antes: 1
+gerar-relatorio-ficticio
+Resultado: SUCCEEDED
+Concluídas: 1
+```
+
+O worker executa somente o callback de impressão. Rodar o bloco novamente não
+acumula tarefas: cada execução cria uma fila nova em memória.
 
 ### Semântica das operações
 
