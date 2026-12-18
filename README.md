@@ -8,40 +8,47 @@ Fila de tarefas em Java 17 com política de tentativas, estados `SUCCESS`, `RETR
 
 **MVP funcional / projeto inicial de portfólio.** Implementa o núcleo descrito abaixo, mas não é produto pronto para produção.
 
+<!-- mapa-arquitetura: referencia-2026-12-17 -->
 ## Mapa de arquitetura
 
 ```mermaid
 flowchart TD
-    subgraph APP["Aplicação Java consumidora"]
-        caller("Código chamador<br/>submete e consulta")
-        handler("Callback do chamador<br/>executa a tarefa")
-    end
-    subgraph API["Biblioteca · APIs independentes"]
-        legacy("Fila original<br/>TaskQueue.java")
-        queue("Fila confiável<br/>ReliableTaskQueue.java")
-        worker("Adaptador de execução<br/>TaskQueueWorker.java")
-        reports("Exportação de consultas<br/>TaskQueueReports.java")
-    end
-    subgraph MEM["Estado em memória · mesmo processo"]
-        basic("Prontas e falhas<br/>filas do módulo original")
-        reliable("Tarefas, reservas e eventos<br/>estruturas da fila confiável")
-    end
-    caller -->|"usa a API original"| legacy
-    caller -->|"submete, agenda e consulta"| queue
-    caller -->|"processa uma tarefa ou lote"| worker
-    caller -->|"solicita relatório"| reports
-    worker -->|"reserva e confirma ou sinaliza falha"| queue
-    worker -->|"chama o handler fora da trava"| handler
-    reports -->|"lê listagens e histórico"| queue
-    legacy -->|"mantém prontas e falhas"| basic
-    queue -->|"mantém estados e histórico"| reliable
+    subgraph MAPA["Fluxo do projeto"]
+        subgraph APP["Aplicação Java consumidora"]
+            caller("Código chamador<br/>submete e consulta")
+            handler("Callback do chamador<br/>executa a tarefa")
+        end
+        subgraph API["Biblioteca · APIs independentes"]
+            legacy("Fila original<br/>TaskQueue.java")
+            queue("Fila confiável<br/>ReliableTaskQueue.java")
+            worker("Adaptador de execução<br/>TaskQueueWorker.java")
+            reports("Exportação de consultas<br/>TaskQueueReports.java")
+        end
+        subgraph MEM["Estado em memória · mesmo processo"]
+            basic("Prontas e falhas<br/>filas do módulo original")
+            reliable("Tarefas, reservas e eventos<br/>estruturas da fila confiável")
+        end
+        caller -->|"usa a API original"| legacy
+        caller -->|"submete, agenda e consulta"| queue
+        caller -->|"processa uma tarefa ou lote"| worker
+        caller -->|"solicita relatório"| reports
+        worker -->|"reserva e confirma ou sinaliza falha"| queue
+        worker -->|"chama o handler fora da trava"| handler
+        reports -->|"lê listagens e histórico"| queue
+        legacy -->|"mantém prontas e falhas"| basic
+        queue -->|"mantém estados e histórico"| reliable
 
+    end
     classDef app fill:#DFECFA,stroke:#47698A,color:#17304A
     classDef api fill:#DDEFE5,stroke:#426C54,color:#18372B
     classDef mem fill:#F5E9D9,stroke:#806444,color:#3B2C19
     class caller,handler app
     class legacy,queue,worker,reports api
     class basic,reliable mem
+    style MAPA fill:#e4e8fb,stroke:#9b8cba,color:#232642
+    style APP fill:#eef3ff,stroke:#8b80ad,color:#222440
+    style API fill:#e9f4ef,stroke:#82a993,color:#20362b
+    style MEM fill:#faf0e5,stroke:#ad8c70,color:#392a1d
 ```
 
 Código: [API original](src/main/java/dev/juniordev/TaskQueue.java) · [fila confiável](src/main/java/dev/juniordev/ReliableTaskQueue.java) · [worker](src/main/java/dev/juniordev/TaskQueueWorker.java) · [relatórios](src/main/java/dev/juniordev/TaskQueueReports.java).
