@@ -1,0 +1,19 @@
+# Histórico de mudanças
+
+## 0.1.1
+
+- Valida os dados imutáveis de uma reserva antes de invocar o callback do
+  worker. Um lease reconstruído com payload ou tentativa divergente é
+  recusado sem reconhecer a tarefa original; extensões legítimas continuam
+  funcionando.
+- Reduz o risco de fórmulas em planilhas exportadas: reconhece marcadores
+  após espaços e BOM e variantes de largura inteira, tanto em linhas de
+  tarefas quanto em eventos.
+- Acrescenta testes de regressão, exemplo de consumidor versionado e
+  verificação de embalagem JAR reproduzível na CI.
+
+## 0.1.0
+
+- Fila local original e API confiável: capacidade, prioridade, agendamento,
+  TTL, leases, retries, relatórios de diagnóstico e processamento de callbacks.
+- Estado volátil em processo único; não é um broker distribuído.

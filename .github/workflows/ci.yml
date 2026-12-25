@@ -18,4 +18,20 @@ jobs:
           distribution: temurin
           java-version: '17'
           cache: maven
-      - run: mvn -B -ntp test
+      - run: mvn -B -ntp clean package
+      - name: Verify packaged consumer and reproducibility
+        shell: bash
+        run: |
+          set -euo pipefail
+          jar="$PWD/target/distributed-task-queue-0.1.1.jar"
+          digest=$(sha256sum "$jar" | cut -d' ' -f1)
+          demo=$(mktemp -d)
+          trap 'rm -rf -- "$demo"' EXIT
+          cp examples/QueueDemo.java "$demo/"
+          cp "$jar" "$demo/queue.jar"
+          actual=$(cd "$demo" && java -cp queue.jar QueueDemo.java)
+          expected=$(printf '%s\n' 'Prontas antes: 1' 'gerar-relatorio-ficticio' 'Resultado: SUCCEEDED' 'Concluídas: 1')
+          test "$actual" = "$expected"
+          mvn -B -ntp clean package
+          test "$(sha256sum "$jar" | cut -d' ' -f1)" = "$digest"
+          printf 'Reproducible JAR SHA-256: %s\n' "$digest"

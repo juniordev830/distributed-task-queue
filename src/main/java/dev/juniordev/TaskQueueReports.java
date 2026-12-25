@@ -193,7 +193,7 @@ public final class TaskQueueReports {
             return "";
         }
         String text = value.toString();
-        if (!text.isEmpty() && "=+-@\t\r\n".indexOf(text.charAt(0)) >= 0) {
+        if (couldStartFormula(text)) {
             text = "'" + text;
         }
         if (text.contains(",") || text.contains("\"") || text.contains("\n")
@@ -201,6 +201,22 @@ public final class TaskQueueReports {
             return "\"" + text.replace("\"", "\"\"") + "\"";
         }
         return text;
+    }
+
+    private static boolean couldStartFormula(String text) {
+        // Some importers trim leading whitespace or discard a BOM. Also
+        // recognize fullwidth variants of the common formula introducers.
+        for (int offset = 0; offset < text.length();) {
+            int c = text.codePointAt(offset);
+            if ("=+-@＝＋－＠\t\r\n".indexOf(c) >= 0) {
+                return true;
+            }
+            if (!Character.isWhitespace(c) && !Character.isSpaceChar(c) && c != 0xFEFF) {
+                return false;
+            }
+            offset += Character.charCount(c);
+        }
+        return false;
     }
 
     private static String json(String text) {
