@@ -136,6 +136,7 @@ public final class ReliableTaskQueue {
 
     private final Config config;
     private final Clock clock;
+    private final int maxRetainedEntries;
     private final Map<String, Entry> entries = new LinkedHashMap<>();
     private final ArrayDeque<Event> events = new ArrayDeque<>();
     private long sequence;
@@ -146,8 +147,21 @@ public final class ReliableTaskQueue {
     private long leaseTimeouts;
 
     public ReliableTaskQueue(Config config, Clock clock) {
+        this(config, clock, Objects.requireNonNull(config, "config").capacity()
+                + config.historyLimit());
+    }
+
+    /**
+     * Limit the total number of active and terminal job records. Terminal
+     * records are never silently evicted; the caller owns retention.
+     */
+    public ReliableTaskQueue(Config config, Clock clock, int maxRetainedEntries) {
         this.config = Objects.requireNonNull(config, "config");
         this.clock = Objects.requireNonNull(clock, "clock");
+        if (maxRetainedEntries < config.capacity() || maxRetainedEntries > 200_000) {
+            throw new IllegalArgumentException("maxRetainedEntries must be capacity..200000");
+        }
+        this.maxRetainedEntries = maxRetainedEntries;
     }
 
     public ReliableTaskQueue() {
@@ -156,6 +170,10 @@ public final class ReliableTaskQueue {
 
     public Config config() {
         return config;
+    }
+
+    public int maxRetainedEntries() {
+        return maxRetainedEntries;
     }
 
     public synchronized boolean submit(Request request) {
@@ -168,6 +186,9 @@ public final class ReliableTaskQueue {
         }
         if (activeCount() >= config.capacity()) {
             throw new IllegalStateException("queue capacity reached");
+        }
+        if (entries.size() >= maxRetainedEntries) {
+            throw new IllegalStateException("retained job records limit reached; purge terminal records explicitly");
         }
         long now = clock.millis();
         long availableAt = plus(now, request.delay().toMillis());

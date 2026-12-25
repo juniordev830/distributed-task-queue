@@ -109,6 +109,50 @@ class ReliableTaskQueueTest {
     }
 
     @Test
+    void retainedTerminalJobsCannotGrowWithoutBoundOrLoseDeduplication() {
+        MutableClock clock = new MutableClock();
+        ReliableTaskQueue q = new ReliableTaskQueue(
+                new ReliableTaskQueue.Config(1, 1, Duration.ofMillis(100),
+                        Duration.ZERO, Duration.ZERO, 100, 2), clock);
+        assertEquals(3, q.maxRetainedEntries());
+        // By default, retain at most capacity + historyLimit job records.
+        for (int i = 0; i < 3; i++) {
+            assertTrue(q.submit(ReliableTaskQueue.Request.immediate("retained" + i, "payload")));
+            assertTrue(q.cancel("retained" + i));
+        }
+        assertFalse(q.submit(ReliableTaskQueue.Request.immediate("retained0", "duplicate")));
+        assertThrows(IllegalStateException.class,
+                () -> q.submit(ReliableTaskQueue.Request.immediate("new", "payload")));
+        assertEquals(3, q.stats().terminal());
+        assertEquals(3, q.stats().submissions());
+        assertEquals(0, q.stats().active());
+        assertEquals(3, q.purgeTerminal(Duration.ZERO));
+        assertTrue(q.submit(ReliableTaskQueue.Request.immediate("new", "payload")));
+        assertTrue(q.cancel("new"));
+        assertTrue(q.submit(ReliableTaskQueue.Request.immediate("retained0", "reused")));
+    }
+
+    @Test
+    void customRetentionCapDoesNotEvictDeadLetterOrBlockReplay() {
+        MutableClock clock = new MutableClock();
+        var cfg = new ReliableTaskQueue.Config(1, 1, Duration.ofMillis(100),
+                Duration.ZERO, Duration.ZERO, 100, 2);
+        assertThrows(IllegalArgumentException.class, () -> new ReliableTaskQueue(cfg, clock, 0));
+        assertThrows(IllegalArgumentException.class, () -> new ReliableTaskQueue(cfg, clock, 200_001));
+        ReliableTaskQueue q = new ReliableTaskQueue(cfg, clock, 1);
+        assertEquals(1, q.maxRetainedEntries());
+        q.submit(ReliableTaskQueue.Request.immediate("dead", "payload"));
+        var lease = q.claim().orElseThrow();
+        assertEquals(ReliableTaskQueue.FailureOutcome.DEAD_LETTER,
+                q.fail("dead", lease.token(), "fixture"));
+        assertThrows(IllegalStateException.class,
+                () -> q.submit(ReliableTaskQueue.Request.immediate("new", "payload")));
+        assertTrue(q.replayDeadLetter("dead"));
+        assertEquals("dead", q.claim().orElseThrow().id());
+        assertEquals(1, q.stats().submissions());
+    }
+
+    @Test
     void rejectsInvalidRequestFieldsWithoutPartialSubmission() {
         MutableClock clock = new MutableClock();
         ReliableTaskQueue q = queue(clock);

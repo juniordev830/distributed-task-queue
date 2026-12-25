@@ -18,6 +18,13 @@ Os testes automatizados devem ser revisados junto do código. Caso não tenham s
 
 Verificar retentativas, exceções de worker, estado DEAD_LETTER, concorrência no enqueue e métricas que não contam tarefa já em execução como pendente.
 
+Reproduzir o limite de registros com capacidade ativa 1 e histórico 2:
+submeter e cancelar três IDs distintos, confirmar que o quarto é rejeitado
+sem mudar os contadores, que IDs repetidos ainda retornam falso e que
+`purgeTerminal(Duration.ZERO)` libera vagas. Com teto explícito de 1,
+confirmar que um registro morto pode ser reprocessado sem alocar novo
+registro. A validação não representa uma cota em bytes nem persistência.
+
 ## Próximo incremento fundamentado
 
 Antes de distribuir a fila, projetar durabilidade, idempotência de consumidores e visibilidade/lease de tarefas.
