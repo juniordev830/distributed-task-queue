@@ -272,9 +272,13 @@ public final class ReliableTaskQueue {
     }
 
     // Read only this claim. Normal queue operations still apply expiration and retries.
-    synchronized boolean isCurrentLease(String id, String token) {
-        Entry entry = currentLease(id, token);
-        if (entry == null) {
+    synchronized boolean isCurrentLease(Lease lease) {
+        Entry entry = currentLease(lease.id(), lease.token());
+        // A public Lease record can be reconstructed by a caller. Validate the
+        // immutable claim contents before the worker uses its payload.
+        // Do not compare deadlines: extendLease can legitimately change them.
+        if (entry == null || entry.attempts != lease.attempt()
+                || !entry.payload.equals(lease.payload())) {
             return false;
         }
         long now = clock.millis();

@@ -65,7 +65,7 @@ execute a [demonstração local abaixo](#primeira-tarefa-local).
 mvn -B test
 ```
 
-O GitHub Actions executa os testes automaticamente em pushes e pull requests.
+O GitHub Actions executa os testes, valida o JAR com o exemplo de consumo e compara o SHA-256 de dois builds limpos em pushes e pull requests. O JAR não inclui JUnit, que é somente ferramenta de teste.
 
 ## Concorrência e comportamento
 
@@ -77,7 +77,7 @@ O GitHub Actions executa os testes automaticamente em pushes e pull requests.
 
 ## Segurança e limitações
 
-Não há persistência, timeout imposto ao worker, retries com backoff ou entrega entre processos. Workers executam código do chamador e podem bloquear indefinidamente; não use código não confiável. A fila é apenas uma demonstração local.
+Na fila original, não há persistência, timeout imposto ao worker, retries com backoff ou entrega entre processos. Workers executam código do chamador e podem bloquear indefinidamente; não use código não confiável. A fila é apenas uma demonstração local.
 
 ## Evolução planejada
 
@@ -97,9 +97,18 @@ dead letters. O relógio é injetável para testes determinísticos.
 
 ### Primeira tarefa local
 
-Na raiz do repositório, copie o bloco para um shell Bash. Ele compila as
-classes da fila em um diretório temporário e executa uma tarefa fictícia, sem
-instalar dependências nem iniciar serviços externos.
+Na raiz do repositório, execute a demonstração versionada em
+[`examples/QueueDemo.java`](examples/QueueDemo.java). O Maven produz o JAR
+da biblioteca, que é usado no classpath do consumidor; não há servidor
+ou dependências de execução externas.
+
+```bash
+mvn -B -ntp clean package
+java -cp target/distributed-task-queue-0.1.1.jar examples/QueueDemo.java
+```
+
+Se estiver sem Maven, o mesmo exemplo funciona somente com JDK 17, compilando
+as classes em um diretório temporário:
 
 ```bash
 (
@@ -107,30 +116,7 @@ instalar dependências nem iniciar serviços externos.
   demo_dir=$(mktemp -d)
   trap 'rm -rf -- "$demo_dir"' EXIT
   javac --release 17 -d "$demo_dir" src/main/java/dev/juniordev/*.java
-
-  cat > "$demo_dir/QueueDemo.java" <<'JAVA'
-import dev.juniordev.ReliableTaskQueue;
-import dev.juniordev.TaskQueueWorker;
-import java.time.Clock;
-import java.time.Duration;
-
-class QueueDemo {
-    public static void main(String[] args) {
-        var settings = new ReliableTaskQueue.Config(
-            10, 3, Duration.ofSeconds(30), Duration.ofSeconds(1),
-            Duration.ofMinutes(2), 4096, 100);
-        var queue = new ReliableTaskQueue(settings, Clock.systemUTC());
-
-        queue.submit(new ReliableTaskQueue.Request(
-            "demo-01", "gerar-relatorio-ficticio", 10, Duration.ZERO, Duration.ofMinutes(5)));
-        System.out.println("Prontas antes: " + queue.stats().ready());
-        var attempt = TaskQueueWorker.processOne(queue, System.out::println);
-        System.out.println("Resultado: " + attempt.outcome());
-        System.out.println("Concluídas: " + queue.stats().succeeded());
-    }
-}
-JAVA
-  java -cp "$demo_dir" "$demo_dir/QueueDemo.java"
+  java -cp "$demo_dir" examples/QueueDemo.java
 )
 ```
 
@@ -168,8 +154,9 @@ O prazo devolvido em `Lease.deadlineMillis()` é o menor entre o fim da
 visibilidade e o TTL restante da tarefa, inclusive em `claimBatch()`.
 A expiração de leases é detectada em `sweep` ou na próxima operação; não
 há processo em segundo plano. Antes de chamar o handler, o worker confere
-se o lease ainda é válido. Se já estiver vencido, cancelado ou reatribuído,
-retorna `STALE` sem executar o handler. A fila não impede que o lease se
+se o lease ainda é válido e se seus payload e número da tentativa correspondem
+à reserva original. Se o lease estiver adulterado, vencido, cancelado ou reatribuído,
+retorna `STALE` sem executar o handler. Uma extensão legítima continua válida. A fila não impede que o lease se
 torne inválido após a verificação nem interrompe um handler em andamento:
 o ACK será recusado e efeitos externos precisam continuar idempotentes.
 
@@ -179,7 +166,7 @@ a tentativa segue a política normal de falha e a flag de interrupção é
 restaurada depois. `parallel` usa um
 `ExecutorService` fornecido pelo chamador. Se o executor lançar `RejectedExecutionException`, os trabalhos que ele não aceitou voltam à fila sem gastar uma tentativa, respeitando a validade original. Os já aceitos continuam, e a exceção é reportada ao chamador. O executor deve sinalizar rejeição em vez de descartar tarefas silenciosamente. Nenhum handler é executado sob
 o lock interno da fila. `TaskQueueReports` exporta CSV com proteção contra
-fórmulas de planilha, JSON com escaping, trilha de auditoria e métricas
+fórmulas de planilha, inclusive após espaços ou BOM, JSON com escaping, trilha de auditoria e métricas
 compatíveis com Prometheus.
 
 ### Limitações e uso seguro
@@ -189,10 +176,14 @@ compatíveis com Prometheus.
 - A semântica é **at-least-once** durante retries/expiração de leases. Use
   idempotência nas integrações externas; não confie em execução exatamente uma vez.
 - O limite de capacidade conta apenas tarefas ativas. Registros terminais podem
-  ser removidos por `purgeTerminal`; configure uma política de retenção.
+  ser removidos por `purgeTerminal`; configure uma política de retenção e não exponha
+  o método a operadores não autorizados. A fila original não tem limite de capacidade.
+- A fila usa varredura linear dos registros para expiração, capacidade e seleção.
+  O custo de processar lotes cresce com o número de registros retidos: escolha
+  capacidade/retenção conforme medições do consumidor, não use como broker de alta vazão.
 - O histórico é circular e limitado por `historyLimit`; não substitui
   armazenamento permanente de auditoria.
-- Não armazene segredos nos payloads: os relatórios incluem seus valores.
+- Não armazene segredos nos payloads nem nas mensagens de erro: os relatórios incluem seus valores. A proteção CSV reduz o risco de fórmulas, mas não garante o comportamento de todos os importadores; importe campos não confiáveis como texto.
   O serviço não fornece autenticação nem autorização de operadores.
 - O runner não interrompe automaticamente callbacks bloqueados; controle
   timeouts de rede e recursos dentro do handler.
@@ -213,7 +204,7 @@ métricas, exportações CSV/JSON e segurança de dados de relatórios.
 
 ## Guia para contribuir
 
-Veja o [roteiro de testes e manutenção](docs/GUIA_DE_VALIDACAO.md) para validar mudanças com comandos e cenários específicos deste projeto.
+Veja o [roteiro de testes, medições sintéticas e manutenção](docs/GUIA_DE_VALIDACAO.md) para validar mudanças com comandos e cenários específicos deste projeto.
 
 ## Código e roteiro de estudo
 
@@ -232,3 +223,18 @@ totais e o horário, sem IDs, payloads, erros ou tokens. A leitura aplica
 a expiração normal da fila, mas não reserva tarefas. Se houver outras
 operações depois da leitura, o resultado pode ficar desatualizado.
 Veja a [especificação](docs/specs/001-fila-disponibilidade.md).
+
+
+## Versão e distribuição
+
+A versão `0.1.1` preserva as APIs públicas de `0.1.0` e corrige a validação
+de leases reconstruídos e a sanitização de CSV. Consulte o
+[histórico de mudanças](CHANGELOG.md). Para validar a mesma versão, registre
+o commit, JDK/Maven e o SHA-256 do JAR gerado; para reverter, use a versão
+anterior do código e reconstrua o JAR (o estado da fila é sempre volátil).
+
+O repositório não contém licença de distribuição autoral explícita. A
+visibilidade pública do código não equivale a autorização de redistribuição
+comercial. O JAR é preparado para validação técnica; a distribuição depende
+da decisão do proprietário sobre os direitos de uso. Não há release comercial
+publicada.

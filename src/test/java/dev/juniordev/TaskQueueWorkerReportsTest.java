@@ -263,6 +263,41 @@ class TaskQueueWorkerReportsTest {
     }
 
     @Test
+    void alteredLeaseCannotExecuteAnotherPayloadOrAttempt() {
+        var q = queue(2);
+        q.submit(ReliableTaskQueue.Request.immediate("job", "original"));
+        var lease = q.claim().orElseThrow();
+        var calls = new ArrayList<String>();
+
+        var alteredPayload = new ReliableTaskQueue.Lease(lease.id(), "changed",
+                lease.token(), lease.attempt(), lease.deadlineMillis());
+        var alteredAttempt = new ReliableTaskQueue.Lease(lease.id(), lease.payload(),
+                lease.token(), 999, lease.deadlineMillis());
+        assertEquals(TaskQueueWorker.Outcome.STALE,
+                TaskQueueWorker.execute(q, calls::add, alteredPayload).outcome());
+        assertEquals(TaskQueueWorker.Outcome.STALE,
+                TaskQueueWorker.execute(q, calls::add, alteredAttempt).outcome());
+        assertTrue(calls.isEmpty());
+        assertEquals(ReliableTaskQueue.State.LEASED, q.inspect("job").orElseThrow().state());
+        assertEquals(TaskQueueWorker.Outcome.SUCCEEDED,
+                TaskQueueWorker.execute(q, calls::add, lease).outcome());
+        assertEquals(List.of("original"), calls);
+    }
+
+    @Test
+    void leaseRemainsExecutableAfterExtension() {
+        var clock = new ReliableTaskQueueTest.MutableClock();
+        var q = queueWithShortLease(clock);
+        q.submit(ReliableTaskQueue.Request.immediate("extended", "original"));
+        var lease = q.claim().orElseThrow();
+        clock.advance(50);
+        assertTrue(q.extendLease(lease.id(), lease.token(), Duration.ofMillis(100)));
+        clock.advance(60);
+        assertEquals(TaskQueueWorker.Outcome.SUCCEEDED,
+                TaskQueueWorker.execute(q, payload -> assertEquals("original", payload), lease).outcome());
+    }
+
+    @Test
     void workerRejectsTimedOutClaimBeforeAndAfterReassignment() {
         var clock = new ReliableTaskQueueTest.MutableClock();
         var q = queueWithShortLease(clock);
@@ -356,6 +391,25 @@ class TaskQueueWorkerReportsTest {
         assertTrue(csv.contains("\"'=SUM(1,2)\""));
         assertTrue(csv.contains("\"a\"\"b\nc\""));
         assertEquals(2, q.list().size());
+    }
+
+    @Test
+    void csvProtectsFormulaMarkersAfterWhitespaceOrBom() {
+        var q = queue(1);
+        q.submit(ReliableTaskQueue.Request.immediate("space", "  =1+1"));
+        q.submit(ReliableTaskQueue.Request.immediate("plus", " +1"));
+        q.submit(ReliableTaskQueue.Request.immediate("bom", "\uFEFF@SUM(A1)"));
+        q.submit(ReliableTaskQueue.Request.immediate("fullwidth", "＝1+1"));
+        q.submit(ReliableTaskQueue.Request.immediate("ordinary", "  texto"));
+        var csv = TaskQueueReports.jobsCsv(q);
+        assertTrue(csv.contains("space,'  =1+1,"));
+        assertTrue(csv.contains("plus,' +1,"));
+        assertTrue(csv.contains("bom,'\uFEFF@SUM(A1),"));
+        assertTrue(csv.contains("fullwidth,'＝1+1,"));
+        assertTrue(csv.contains("ordinary,  texto,"));
+        // Audit records also accept user-provided details.
+        var event = new ReliableTaskQueue.Event(1, "job", "FAILED", 0, "  -1+1");
+        assertTrue(TaskQueueReports.auditCsv(List.of(event)).contains(",'  -1+1\n"));
     }
 
     @Test

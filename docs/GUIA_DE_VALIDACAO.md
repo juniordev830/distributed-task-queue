@@ -28,3 +28,33 @@ Antes de distribuir a fila, projetar durabilidade, idempotência de consumidores
 - [ ] Foi criada evidência de teste ou procedimento reproduzível.
 - [ ] Nenhuma credencial ou dado pessoal foi versionado.
 - [ ] O PR identifica claramente o que mudou e o que ainda falta.
+
+## Validação adicional da versão 0.1.1
+
+```bash
+mvn -B -ntp clean package
+java -cp target/distributed-task-queue-0.1.1.jar examples/QueueDemo.java
+java -cp target/distributed-task-queue-0.1.1.jar examples/QueueBenchmark.java
+```
+
+O primeiro exemplo testa a biblioteca compilada a partir do JAR, sem broker
+ou acesso à rede durante a execução. A CI compara dois JARs de builds limpos
+no mesmo ambiente, além de executar a suíte. A segunda demonstração mede uma
+fila fictícia em memória, com relógio fixo, handler vazio e uma rodada de
+aquecimento antes de três medições por tamanho. Não use os tempos como
+estimativa de produção.
+
+Medições locais em 25/12/2026, JDK Temurin 17.0.21.1, Linux amd64, um
+consumidor sequencial, JAR compilado diretamente por javac, capacidade
+igual ao número de tarefas e histórico limitado a 100 entradas. Tempos em
+milissegundos (mediana das três execuções):
+
+| Tarefas | Submissão | Processamento e confirmação |
+| ---: | ---: | ---: |
+| 100 | 2,091 | 3,074 |
+| 1.000 | 4,696 | 18,071 |
+| 5.000 | 143,778 | 505,524 |
+
+As medições não incluem aplicação consumidora real, rede, I/O ou operações
+de persistência. A varredura linear dos registros torna lotes maiores
+significativamente mais caros; não se deve inferir vazão distribuída.

@@ -65,7 +65,7 @@ public final class TaskQueueWorker {
         Objects.requireNonNull(queue, "queue");
         Objects.requireNonNull(handler, "handler");
         Objects.requireNonNull(lease, "lease");
-        if (!queue.isCurrentLease(lease.id(), lease.token())) {
+        if (!queue.isCurrentLease(lease)) {
             return new Attempt(lease.id(), lease.attempt(), Outcome.STALE, "");
         }
         try {
