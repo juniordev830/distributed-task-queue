@@ -2,6 +2,10 @@
 
 ## 0.1.1
 
+- Limita registros ativos e terminais da fila confiável sem descartar IDs
+  silenciosamente; rejeita novos IDs no teto e permite liberar registros
+  por retenção explícita.
+
 - Valida os dados imutáveis de uma reserva antes de invocar o callback do
   worker. Um lease reconstruído com payload ou tentativa divergente é
   recusado sem reconhecer a tarefa original; extensões legítimas continuam

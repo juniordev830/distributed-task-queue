@@ -26,7 +26,7 @@ flowchart TD
         end
         subgraph MEM["Estado em memória · mesmo processo"]
             basic("Prontas e falhas<br/>filas do módulo original")
-            reliable("Tarefas, reservas e eventos<br/>estruturas da fila confiável")
+            reliable("Tarefas ativas e terminais limitadas<br/>reservas e histórico circular")
         end
         caller -->|"usa a API original"| legacy
         caller -->|"submete, agenda e consulta"| queue
@@ -136,7 +136,7 @@ acumula tarefas: cada execução cria uma fila nova em memória.
 
 | Operação | Efeito |
 | --- | --- |
-| `submit(request)` | Insere uma tarefa válida se o ID ainda não existe; rejeita capacidade excedida. |
+| `submit(request)` | Insere uma tarefa válida se o ID ainda não existe; rejeita capacidade ativa ou total de registros excedida. |
 | `claim()` | Seleciona a maior prioridade disponível, depois FIFO, e cria lease com token. |
 | `acknowledge(id, token)` | Finaliza somente se o token ainda é válido. |
 | `fail(id, token, reason)` | Agenda retry exponencial ou envia para dead letter. |
@@ -144,6 +144,7 @@ acumula tarefas: cada execução cria uma fila nova em memória.
 | `cancel(id)` | Cancela uma tarefa pronta ou em execução e invalida o token. |
 | `replayDeadLetter(id)` | Reabre uma tarefa morta, reiniciando suas tentativas. |
 | `sweep()` | Expira TTLs e leases vencidos; também é executado nas operações da fila. |
+| `maxRetainedEntries()` | Informa o teto total de registros ativos e terminais. |
 | `purgeTerminal(duration)` | Remove registros terminais antigos e libera seus IDs para reutilização. |
 | `claimBatch(limit)` | Reserva várias tarefas em uma operação. |
 | `list()`, `stats()`, `history()` | Fornecem snapshots imutáveis para diagnóstico. |
@@ -175,9 +176,18 @@ compatíveis com Prometheus.
   replicação, entrega entre processos ou recuperação após reinicialização.
 - A semântica é **at-least-once** durante retries/expiração de leases. Use
   idempotência nas integrações externas; não confie em execução exatamente uma vez.
-- O limite de capacidade conta apenas tarefas ativas. Registros terminais podem
-  ser removidos por `purgeTerminal`; configure uma política de retenção e não exponha
-  o método a operadores não autorizados. A fila original não tem limite de capacidade.
+- O limite `capacity` conta apenas tarefas ativas; a fila confiável também
+  limita o total de registros ativos e terminais. Os construtores anteriores
+  usam `capacity + historyLimit` (3.000 na configuração padrão). Use
+  `new ReliableTaskQueue(config, clock, maxRetainedEntries)` para definir o
+  teto explicitamente, entre `capacity` e 200.000. Ao atingir esse teto,
+  novos IDs são rejeitados com `IllegalStateException`, mesmo sem tarefas
+  ativas; IDs duplicados ainda retornam `false`. Não há descarte automático
+  de terminais nem perda silenciosa da deduplicação. O replay de um registro
+  morto continua possível quando há capacidade ativa, pois não insere registro.
+  Configure retenção explícita por `purgeTerminal` e não exponha esse método
+  a operadores não autorizados. A fila original não tem limite de capacidade.
+  O teto limita quantidade de registros, não bytes nem duração de callbacks.
 - A fila usa varredura linear dos registros para expiração, capacidade e seleção.
   O custo de processar lotes cresce com o número de registros retidos: escolha
   capacidade/retenção conforme medições do consumidor, não use como broker de alta vazão.
