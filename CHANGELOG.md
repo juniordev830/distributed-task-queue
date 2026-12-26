@@ -2,6 +2,10 @@
 
 ## 0.1.1
 
+- Impede que o relógio da fila confiável retroceda após observar um instante.
+  Leases observados como vencidos não voltam a aceitar ACK, e agendamentos
+  disponíveis não retornam ao passado com um ajuste do relógio.
+
 - Limita registros ativos e terminais da fila confiável sem descartar IDs
   silenciosamente; rejeita novos IDs no teto e permite liberar registros
   por retenção explícita.

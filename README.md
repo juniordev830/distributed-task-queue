@@ -20,7 +20,7 @@ flowchart TD
         end
         subgraph API["Biblioteca · APIs independentes"]
             legacy("Fila original<br/>TaskQueue.java")
-            queue("Fila confiável · instante único por operação<br/>ReliableTaskQueue.java")
+            queue("Fila confiável · tempo não regressivo<br/>ReliableTaskQueue.java")
             worker("Adaptador de execução<br/>TaskQueueWorker.java")
             reports("Exportação de consultas<br/>TaskQueueReports.java")
         end
@@ -200,8 +200,13 @@ compatíveis com Prometheus.
 - TTL e atraso são calculados em milissegundos a partir do relógio injetado.
   Cada operação sincronizada lê o relógio uma vez antes de alterar a fila;
   reservas em lote, expirações e eventos de auditoria usam esse mesmo instante.
-  Se essa leitura falhar, não há mutações naquela operação. Saltos de relógio
-  entre operações ainda podem afetar a programação; não há transação durável.
+  Se essa leitura falhar, não há mutações naquela operação. Para evitar que
+  um ajuste para trás revalide um lease já observado como vencido ou desfaça
+  a disponibilidade de uma tarefa, a fila usa o maior instante observado
+  desde sua criação. Após um salto para trás, esse instante fica congelado
+  até o relógio alcançá-lo; saltos para frente ainda podem antecipar
+  vencimentos. Não é um relógio monotônico de duração real nem uma garantia
+  de recuperação durável.
 - Para produção, utilize broker durável, monitoramento, controle de acesso,
   armazenamento seguro e testes de recuperação sob falhas reais.
 
