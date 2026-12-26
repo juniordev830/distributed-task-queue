@@ -65,3 +65,10 @@ milissegundos (mediana das três execuções):
 As medições não incluem aplicação consumidora real, rede, I/O ou operações
 de persistência. A varredura linear dos registros torna lotes maiores
 significativamente mais caros; não se deve inferir vazão distribuída.
+
+## Falha e consistência do relógio
+
+Os testes usam um relógio fictício que aceita uma única leitura por operação.
+Submissão, reserva em lote, expiração, retry, cancelamento, confirmação, replay
+e expurgo compartilham o instante com a auditoria; falha da primeira leitura
+não altera a fila. Isso não simula falhas fatais da JVM nem persistência.

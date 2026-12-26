@@ -20,7 +20,7 @@ flowchart TD
         end
         subgraph API["Biblioteca · APIs independentes"]
             legacy("Fila original<br/>TaskQueue.java")
-            queue("Fila confiável<br/>ReliableTaskQueue.java")
+            queue("Fila confiável · instante único por operação<br/>ReliableTaskQueue.java")
             worker("Adaptador de execução<br/>TaskQueueWorker.java")
             reports("Exportação de consultas<br/>TaskQueueReports.java")
         end
@@ -198,7 +198,10 @@ compatíveis com Prometheus.
 - O runner não interrompe automaticamente callbacks bloqueados; controle
   timeouts de rede e recursos dentro do handler.
 - TTL e atraso são calculados em milissegundos a partir do relógio injetado.
-  Saltos de relógio podem afetar a programação.
+  Cada operação sincronizada lê o relógio uma vez antes de alterar a fila;
+  reservas em lote, expirações e eventos de auditoria usam esse mesmo instante.
+  Se essa leitura falhar, não há mutações naquela operação. Saltos de relógio
+  entre operações ainda podem afetar a programação; não há transação durável.
 - Para produção, utilize broker durável, monitoramento, controle de acesso,
   armazenamento seguro e testes de recuperação sob falhas reais.
 
