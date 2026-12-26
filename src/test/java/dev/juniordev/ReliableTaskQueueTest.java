@@ -331,6 +331,64 @@ class ReliableTaskQueueTest {
     }
 
     @Test
+    void observedLeaseExpiryCannotBeReversedByClockRollback() {
+        MutableClock clock = new MutableClock();
+        ReliableTaskQueue q = queue(clock);
+        q.submit(ReliableTaskQueue.Request.immediate("timeout", "payload"));
+        var expired = q.claim().orElseThrow();
+        clock.advance(200);
+        var attempt = TaskQueueWorker.execute(q, payload -> fail("expired worker invoked"), expired);
+        assertEquals(TaskQueueWorker.Outcome.STALE, attempt.outcome());
+
+        clock.advance(-50);
+        assertFalse(q.acknowledge(expired.id(), expired.token()));
+        assertEquals(1, q.stats().leaseTimeouts());
+        assertTrue(q.claim().isEmpty());
+        clock.advance(150);
+        var replacement = q.claim().orElseThrow();
+        assertNotEquals(expired.token(), replacement.token());
+        assertEquals(2, replacement.attempt());
+    }
+
+    @Test
+    void observedTtlExpiryCannotBeReversedByClockRollback() {
+        MutableClock clock = new MutableClock();
+        ReliableTaskQueue q = queue(clock);
+        q.submit(new ReliableTaskQueue.Request("ttl", "payload", 0,
+                Duration.ZERO, Duration.ofMillis(100)));
+        var lease = q.claim().orElseThrow();
+        clock.advance(100);
+        assertEquals(TaskQueueWorker.Outcome.STALE,
+                TaskQueueWorker.execute(q, payload -> fail("expired worker invoked"), lease).outcome());
+        clock.advance(-50);
+        assertFalse(q.acknowledge(lease.id(), lease.token()));
+        assertEquals(ReliableTaskQueue.State.EXPIRED, q.inspect(lease.id()).orElseThrow().state());
+        assertEquals(0, q.stats().leaseTimeouts());
+    }
+
+    @Test
+    void observedAvailabilityAndEventOrderSurviveClockRollback() {
+        MutableClock clock = new MutableClock();
+        ReliableTaskQueue q = queue(clock);
+        q.submit(request("scheduled", "first", 0, 100));
+        clock.advance(100);
+        assertEquals(1, q.readiness().claimable());
+
+        clock.advance(-25);
+        q.submit(request("immediate", "second", 0, 0));
+        assertEquals("scheduled", q.claim().orElseThrow().id());
+        assertEquals("immediate", q.claim().orElseThrow().id());
+        var events = q.history();
+        for (int i = 1; i < events.size(); i++) {
+            assertTrue(events.get(i).atMillis() >= events.get(i - 1).atMillis());
+        }
+        assertEquals(1_000_100L, events.get(events.size() - 1).atMillis());
+        clock.advance(26);
+        assertTrue(q.cancel("immediate"));
+        assertEquals(1_000_101L, q.history().get(q.history().size() - 1).atMillis());
+    }
+
+    @Test
     void repeatedVisibilityTimeoutEventuallyDeadLetters() {
         MutableClock clock = new MutableClock();
         ReliableTaskQueue q = queue(clock);

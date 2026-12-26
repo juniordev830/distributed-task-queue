@@ -139,6 +139,7 @@ public final class ReliableTaskQueue {
     private final int maxRetainedEntries;
     private final Map<String, Entry> entries = new LinkedHashMap<>();
     private final ArrayDeque<Event> events = new ArrayDeque<>();
+    private long lastObservedMillis = Long.MIN_VALUE;
     private long sequence;
     private long eventSequence;
     private long submissions;
@@ -179,7 +180,7 @@ public final class ReliableTaskQueue {
     public synchronized boolean submit(Request request) {
         Objects.requireNonNull(request, "request");
         validate(request);
-        long now = clock.millis();
+        long now = observeTime();
         sweepInternal(now);
         String id = request.id().trim();
         if (entries.containsKey(id)) {
@@ -231,7 +232,7 @@ public final class ReliableTaskQueue {
     }
 
     public synchronized Optional<Lease> claim() {
-        long now = clock.millis();
+        long now = observeTime();
         sweepInternal(now);
         return claimAt(now);
     }
@@ -261,7 +262,7 @@ public final class ReliableTaskQueue {
         if (limit < 1 || limit > 1000) {
             throw new IllegalArgumentException("batch size must be 1..1000");
         }
-        long now = clock.millis();
+        long now = observeTime();
         sweepInternal(now);
         List<Lease> leases = new ArrayList<>();
         for (int i = 0; i < limit; i++) {
@@ -279,7 +280,7 @@ public final class ReliableTaskQueue {
      * charge a handler attempt. A claim already reclaimed or cancelled is ignored.
      */
     synchronized void returnUnstarted(List<Lease> leases) {
-        long now = clock.millis();
+        long now = observeTime();
         for (Lease lease : leases) {
             Entry entry = currentLease(lease.id(), lease.token());
             if (entry == null) {
@@ -308,12 +309,12 @@ public final class ReliableTaskQueue {
                 || !entry.payload.equals(lease.payload())) {
             return false;
         }
-        long now = clock.millis();
+        long now = observeTime();
         return now < entry.leaseUntil && (entry.expiresAt == null || now < entry.expiresAt);
     }
 
     public synchronized boolean acknowledge(String id, String token) {
-        long now = clock.millis();
+        long now = observeTime();
         sweepInternal(now);
         Entry entry = currentLease(id, token);
         if (entry == null) {
@@ -324,7 +325,7 @@ public final class ReliableTaskQueue {
     }
 
     public synchronized FailureOutcome fail(String id, String token, String reason) {
-        long now = clock.millis();
+        long now = observeTime();
         sweepInternal(now);
         Entry entry = currentLease(id, token);
         if (entry == null) {
@@ -355,7 +356,7 @@ public final class ReliableTaskQueue {
         if (extension.isZero() || extension.isNegative() || extension.toMillis() < 1) {
             throw new IllegalArgumentException("extension must be positive");
         }
-        long now = clock.millis();
+        long now = observeTime();
         sweepInternal(now);
         Entry entry = currentLease(id, token);
         if (entry == null) {
@@ -372,7 +373,7 @@ public final class ReliableTaskQueue {
     }
 
     public synchronized boolean cancel(String id) {
-        long now = clock.millis();
+        long now = observeTime();
         sweepInternal(now);
         Entry entry = entries.get(id);
         if (entry == null || (entry.state != State.READY && entry.state != State.LEASED)) {
@@ -383,7 +384,7 @@ public final class ReliableTaskQueue {
     }
 
     public synchronized boolean replayDeadLetter(String id) {
-        long now = clock.millis();
+        long now = observeTime();
         sweepInternal(now);
         Entry entry = entries.get(id);
         if (entry == null || entry.state != State.DEAD) {
@@ -405,7 +406,7 @@ public final class ReliableTaskQueue {
     }
 
     public synchronized int sweep() {
-        return sweepInternal(clock.millis());
+        return sweepInternal(observeTime());
     }
 
     private int sweepInternal(long now) {
@@ -465,6 +466,14 @@ public final class ReliableTaskQueue {
         return Math.min(delay, maximum);
     }
 
+    // Called under the queue monitor. A backward wall-clock adjustment must
+    // not undo an observed deadline or reorder recorded availability.
+    private long observeTime() {
+        long observed = clock.millis();
+        lastObservedMillis = Math.max(lastObservedMillis, observed);
+        return lastObservedMillis;
+    }
+
     private static long leaseDeadline(Entry entry, long now, long durationMillis) {
         long deadline = plus(now, durationMillis);
         return entry.expiresAt == null ? deadline : Math.min(deadline, entry.expiresAt);
@@ -494,13 +503,13 @@ public final class ReliableTaskQueue {
     }
 
     public synchronized Optional<View> inspect(String id) {
-        sweepInternal(clock.millis());
+        sweepInternal(observeTime());
         Entry entry = entries.get(id);
         return entry == null ? Optional.empty() : Optional.of(entry.view());
     }
 
     public synchronized List<View> list() {
-        sweepInternal(clock.millis());
+        sweepInternal(observeTime());
         return entries.values().stream().map(Entry::view)
                 .sorted(Comparator.comparing(View::id)).toList();
     }
@@ -519,7 +528,7 @@ public final class ReliableTaskQueue {
     }
 
     public synchronized Readiness readiness() {
-        long now = clock.millis();
+        long now = observeTime();
         sweepInternal(now);
         int claimable = 0;
         int scheduled = 0;
@@ -540,7 +549,7 @@ public final class ReliableTaskQueue {
     }
 
     public synchronized Stats stats() {
-        sweepInternal(clock.millis());
+        sweepInternal(observeTime());
         int ready = 0;
         int leased = 0;
         int succeeded = 0;
@@ -567,7 +576,7 @@ public final class ReliableTaskQueue {
             throw new IllegalArgumentException("olderThan must not be negative");
         }
         long retentionMillis = olderThan.toMillis();
-        long now = clock.millis();
+        long now = observeTime();
         sweepInternal(now);
         final long threshold;
         try {
