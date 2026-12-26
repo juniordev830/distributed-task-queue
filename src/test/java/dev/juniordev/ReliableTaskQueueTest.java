@@ -25,6 +25,100 @@ class ReliableTaskQueueTest {
         void advance(long millis) { time.addAndGet(millis); }
     }
 
+    static final class SingleReadClock extends Clock {
+        long now = 5_000L;
+        int remaining = Integer.MAX_VALUE;
+        @Override public ZoneId getZone() { return ZoneOffset.UTC; }
+        @Override public Clock withZone(ZoneId zone) { return this; }
+        @Override public Instant instant() { return Instant.ofEpochMilli(millis()); }
+        @Override public long millis() {
+            if (remaining-- <= 0) throw new IllegalStateException("clock unavailable");
+            return now;
+        }
+        void arm() { remaining = 1; }
+    }
+
+    @Test
+    void eachMutationUsesOneTimestampIncludingAudit() {
+        var clock = new SingleReadClock();
+        var q = new ReliableTaskQueue(config(), clock);
+        clock.arm();
+        assertTrue(q.submit(ReliableTaskQueue.Request.immediate("one", "a")));
+        clock.arm();
+        assertTrue(q.submit(ReliableTaskQueue.Request.immediate("two", "b")));
+        clock.arm();
+        var leases = q.claimBatch(2);
+        assertEquals(2, leases.size());
+        assertEquals(5200L, leases.get(0).deadlineMillis());
+        assertEquals(5200L, leases.get(1).deadlineMillis());
+        clock.arm();
+        assertTrue(q.acknowledge("one", leases.get(0).token()));
+        clock.arm();
+        assertTrue(q.cancel("two"));
+        assertTrue(q.history().stream().allMatch(e -> e.atMillis() == clock.now));
+        clock.arm();
+        assertEquals(2, q.purgeTerminal(Duration.ZERO));
+        clock.arm();
+        assertEquals(0, q.stats().active());
+    }
+
+    @Test
+    void expiredTasksAndRetriesShareSweepTimeWithoutPartialMutation() {
+        var clock = new SingleReadClock();
+        var q = new ReliableTaskQueue(config(), clock);
+        q.submit(new ReliableTaskQueue.Request("expires", "a", 0,
+                Duration.ZERO, Duration.ofMillis(100)));
+        q.submit(ReliableTaskQueue.Request.immediate("retry", "b"));
+        q.claimBatch(2);
+        clock.now += 200;
+        clock.arm();
+        assertEquals(2, q.sweep());
+        clock.arm();
+        assertEquals(ReliableTaskQueue.State.EXPIRED, q.inspect("expires").orElseThrow().state());
+        clock.arm();
+        var retry = q.inspect("retry").orElseThrow();
+        assertEquals(ReliableTaskQueue.State.READY, retry.state());
+        assertEquals(5300L, retry.availableAtMillis());
+        assertEquals(5200L, q.history("expires").get(2).atMillis());
+        assertEquals(5200L, q.history("retry").get(2).atMillis());
+    }
+
+    @Test
+    void clockFailureBeforeMutationDoesNotChangeHistory() {
+        var clock = new SingleReadClock();
+        var q = new ReliableTaskQueue(config(), clock);
+        q.submit(ReliableTaskQueue.Request.immediate("one", "a"));
+        var before = q.history();
+        clock.remaining = 0;
+        assertThrows(IllegalStateException.class, () -> q.claimBatch(2));
+        assertEquals(before, q.history());
+        clock.arm();
+        assertEquals(1, q.stats().ready());
+    }
+
+    @Test
+    void failureAndReplayUseOneTimestamp() {
+        var clock = new SingleReadClock();
+        var q = new ReliableTaskQueue(new ReliableTaskQueue.Config(3, 1,
+                Duration.ofMillis(200), Duration.ZERO, Duration.ZERO, 100, 50), clock);
+        q.submit(ReliableTaskQueue.Request.immediate("one", "a"));
+        var lease = q.claim().orElseThrow();
+        clock.now += 10;
+        clock.arm();
+        assertEquals(ReliableTaskQueue.FailureOutcome.DEAD_LETTER,
+                q.fail("one", lease.token(), "synthetic failure"));
+        assertEquals(5010L, q.history("one").get(2).atMillis());
+        clock.now += 10;
+        clock.arm();
+        assertTrue(q.replayDeadLetter("one"));
+        clock.arm();
+        var replayed = q.inspect("one").orElseThrow();
+        assertEquals(ReliableTaskQueue.State.READY, replayed.state());
+        assertEquals(0, replayed.attempts());
+        assertEquals(5020L, replayed.availableAtMillis());
+        assertEquals(5020L, q.history("one").get(3).atMillis());
+    }
+
     private static ReliableTaskQueue.Config config() {
         return new ReliableTaskQueue.Config(3, 3, Duration.ofMillis(200),
                 Duration.ofMillis(100), Duration.ofMillis(400), 100, 50);

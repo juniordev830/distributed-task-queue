@@ -179,7 +179,8 @@ public final class ReliableTaskQueue {
     public synchronized boolean submit(Request request) {
         Objects.requireNonNull(request, "request");
         validate(request);
-        sweepInternal(clock.millis());
+        long now = clock.millis();
+        sweepInternal(now);
         String id = request.id().trim();
         if (entries.containsKey(id)) {
             return false;
@@ -190,7 +191,6 @@ public final class ReliableTaskQueue {
         if (entries.size() >= maxRetainedEntries) {
             throw new IllegalStateException("retained job records limit reached; purge terminal records explicitly");
         }
-        long now = clock.millis();
         long availableAt = plus(now, request.delay().toMillis());
         Long expiresAt = request.ttl() == null ? null : plus(now, request.ttl().toMillis());
         if (expiresAt != null && availableAt >= expiresAt) {
@@ -233,6 +233,10 @@ public final class ReliableTaskQueue {
     public synchronized Optional<Lease> claim() {
         long now = clock.millis();
         sweepInternal(now);
+        return claimAt(now);
+    }
+
+    private Optional<Lease> claimAt(long now) {
         Entry candidate = entries.values().stream()
                 .filter(e -> e.state == State.READY && e.availableAt <= now)
                 .min(Comparator.comparingInt((Entry e) -> e.priority).reversed()
@@ -257,9 +261,11 @@ public final class ReliableTaskQueue {
         if (limit < 1 || limit > 1000) {
             throw new IllegalArgumentException("batch size must be 1..1000");
         }
+        long now = clock.millis();
+        sweepInternal(now);
         List<Lease> leases = new ArrayList<>();
         for (int i = 0; i < limit; i++) {
-            Optional<Lease> lease = claim();
+            Optional<Lease> lease = claimAt(now);
             if (lease.isEmpty()) {
                 break;
             }
@@ -284,7 +290,7 @@ public final class ReliableTaskQueue {
             entry.token = null;
             entry.changedAt = now;
             if (entry.expiresAt != null && now >= entry.expiresAt) {
-                terminal(entry, State.EXPIRED, "TTL_EXPIRED");
+                terminal(entry, State.EXPIRED, "TTL_EXPIRED", now);
             } else {
                 entry.state = State.READY;
                 event(entry, "DISPATCH_REJECTED", "no handler attempt");
@@ -307,12 +313,13 @@ public final class ReliableTaskQueue {
     }
 
     public synchronized boolean acknowledge(String id, String token) {
-        sweepInternal(clock.millis());
+        long now = clock.millis();
+        sweepInternal(now);
         Entry entry = currentLease(id, token);
         if (entry == null) {
             return false;
         }
-        terminal(entry, State.SUCCEEDED, "ACKNOWLEDGED");
+        terminal(entry, State.SUCCEEDED, "ACKNOWLEDGED", now);
         return true;
     }
 
@@ -325,12 +332,12 @@ public final class ReliableTaskQueue {
         }
         entry.lastError = sanitize(reason);
         if (entry.attempts >= config.maxAttempts()) {
-            terminal(entry, State.DEAD, "DEAD_LETTER");
+            terminal(entry, State.DEAD, "DEAD_LETTER", now);
             return FailureOutcome.DEAD_LETTER;
         }
         long retryAt = plus(now, backoffMillis(entry.attempts));
         if (entry.expiresAt != null && retryAt >= entry.expiresAt) {
-            terminal(entry, State.EXPIRED, "EXPIRED_BEFORE_RETRY");
+            terminal(entry, State.EXPIRED, "EXPIRED_BEFORE_RETRY", now);
             return FailureOutcome.EXPIRED;
         }
         entry.state = State.READY;
@@ -365,17 +372,19 @@ public final class ReliableTaskQueue {
     }
 
     public synchronized boolean cancel(String id) {
-        sweepInternal(clock.millis());
+        long now = clock.millis();
+        sweepInternal(now);
         Entry entry = entries.get(id);
         if (entry == null || (entry.state != State.READY && entry.state != State.LEASED)) {
             return false;
         }
-        terminal(entry, State.CANCELLED, "CANCELLED");
+        terminal(entry, State.CANCELLED, "CANCELLED", now);
         return true;
     }
 
     public synchronized boolean replayDeadLetter(String id) {
-        sweepInternal(clock.millis());
+        long now = clock.millis();
+        sweepInternal(now);
         Entry entry = entries.get(id);
         if (entry == null || entry.state != State.DEAD) {
             return false;
@@ -383,14 +392,14 @@ public final class ReliableTaskQueue {
         if (activeCount() >= config.capacity()) {
             throw new IllegalStateException("queue capacity reached");
         }
-        if (entry.expiresAt != null && entry.expiresAt <= clock.millis()) {
+        if (entry.expiresAt != null && entry.expiresAt <= now) {
             return false;
         }
         entry.state = State.READY;
         entry.attempts = 0;
-        entry.availableAt = clock.millis();
+        entry.availableAt = now;
         entry.lastError = null;
-        entry.changedAt = clock.millis();
+        entry.changedAt = now;
         event(entry, "REPLAYED", "operator replay");
         return true;
     }
@@ -406,7 +415,7 @@ public final class ReliableTaskQueue {
                 continue;
             }
             if (entry.expiresAt != null && now >= entry.expiresAt) {
-                terminal(entry, State.EXPIRED, "TTL_EXPIRED");
+                terminal(entry, State.EXPIRED, "TTL_EXPIRED", now);
                 changed++;
                 continue;
             }
@@ -414,7 +423,7 @@ public final class ReliableTaskQueue {
                 leaseTimeouts++;
                 entry.lastError = "visibility timeout";
                 if (entry.attempts >= config.maxAttempts()) {
-                    terminal(entry, State.DEAD, "LEASE_TIMEOUT_DEAD");
+                    terminal(entry, State.DEAD, "LEASE_TIMEOUT_DEAD", now);
                 } else {
                     entry.state = State.READY;
                     entry.availableAt = plus(now, backoffMillis(entry.attempts));
@@ -439,11 +448,11 @@ public final class ReliableTaskQueue {
         return entry;
     }
 
-    private void terminal(Entry entry, State state, String action) {
+    private void terminal(Entry entry, State state, String action, long now) {
         entry.state = state;
         entry.leaseUntil = null;
         entry.token = null;
-        entry.changedAt = clock.millis();
+        entry.changedAt = now;
         event(entry, action, entry.lastError == null ? "" : entry.lastError);
     }
 
@@ -478,7 +487,7 @@ public final class ReliableTaskQueue {
     }
 
     private void event(Entry entry, String action, String detail) {
-        events.addLast(new Event(++eventSequence, entry.id, action, clock.millis(), detail));
+        events.addLast(new Event(++eventSequence, entry.id, action, entry.changedAt, detail));
         while (events.size() > config.historyLimit()) {
             events.removeFirst();
         }
@@ -557,11 +566,12 @@ public final class ReliableTaskQueue {
         if (olderThan.isNegative()) {
             throw new IllegalArgumentException("olderThan must not be negative");
         }
-        sweepInternal(clock.millis());
         long retentionMillis = olderThan.toMillis();
+        long now = clock.millis();
+        sweepInternal(now);
         final long threshold;
         try {
-            threshold = Math.subtractExact(clock.millis(), retentionMillis);
+            threshold = Math.subtractExact(now, retentionMillis);
         } catch (ArithmeticException underflow) {
             // The cutoff precedes every representable task timestamp.
             return 0;
