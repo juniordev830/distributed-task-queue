@@ -1,5 +1,9 @@
 # Histórico de mudanças
 
+## Não lançado
+
+- Limita e higieniza o diagnóstico retornado pelo worker com a mesma regra da fila, evitando separadores de linha e corte inválido de pares Unicode.
+
 ## 0.1.1
 
 - Impede que o relógio da fila confiável retroceda após observar um instante.

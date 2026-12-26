@@ -331,7 +331,7 @@ public final class ReliableTaskQueue {
         if (entry == null) {
             return FailureOutcome.STALE;
         }
-        entry.lastError = sanitize(reason);
+        entry.lastError = sanitizeFailureReason(reason);
         if (entry.attempts >= config.maxAttempts()) {
             terminal(entry, State.DEAD, "DEAD_LETTER", now);
             return FailureOutcome.DEAD_LETTER;
@@ -487,12 +487,17 @@ public final class ReliableTaskQueue {
         }
     }
 
-    private static String sanitize(String reason) {
+    // Shared by direct failures and the worker's returned diagnostic.
+    static String sanitizeFailureReason(String reason) {
         if (reason == null || reason.isBlank()) {
             return "worker reported failure";
         }
-        String cleaned = reason.replaceAll("[\\r\\n\\t\\p{Cntrl}]", " ").trim();
-        return cleaned.length() > 160 ? cleaned.substring(0, 160) : cleaned;
+        String cleaned = reason.replaceAll("[\\p{Cc}\\p{Cf}\\p{Cs}\\p{Zl}\\p{Zp}]", " ").strip();
+        if (cleaned.length() > 160) {
+            int end = Character.isHighSurrogate(cleaned.charAt(159)) ? 159 : 160;
+            cleaned = cleaned.substring(0, end).strip();
+        }
+        return cleaned.isBlank() ? "worker reported failure" : cleaned;
     }
 
     private void event(Entry entry, String action, String detail) {

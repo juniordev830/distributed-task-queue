@@ -21,7 +21,7 @@ flowchart TD
         subgraph API["Biblioteca · APIs independentes"]
             legacy("Fila original<br/>TaskQueue.java")
             queue("Fila confiável · tempo não regressivo<br/>ReliableTaskQueue.java")
-            worker("Adaptador de execução<br/>TaskQueueWorker.java")
+            worker("Adaptador de execução · diagnóstico limitado<br/>TaskQueueWorker.java")
             reports("Exportação de consultas<br/>TaskQueueReports.java")
         end
         subgraph MEM["Estado em memória · mesmo processo"]
@@ -193,7 +193,7 @@ compatíveis com Prometheus.
   capacidade/retenção conforme medições do consumidor, não use como broker de alta vazão.
 - O histórico é circular e limitado por `historyLimit`; não substitui
   armazenamento permanente de auditoria.
-- Não armazene segredos nos payloads nem nas mensagens de erro: os relatórios incluem seus valores. A proteção CSV reduz o risco de fórmulas, mas não garante o comportamento de todos os importadores; importe campos não confiáveis como texto.
+- Não armazene segredos nos payloads nem nas mensagens de erro: os relatórios incluem seus valores. O diagnóstico retornado pelo worker e o armazenado na fila usam a mesma limpeza de caracteres Unicode de controle/formatação e separadores de linha/parágrafo, limitados a 160 unidades UTF-16 sem cortar pares substitutos. A limpeza não anonimiza a mensagem. A proteção CSV reduz o risco de fórmulas, mas não garante o comportamento de todos os importadores; importe campos não confiáveis como texto.
   O serviço não fornece autenticação nem autorização de operadores.
 - O runner não interrompe automaticamente callbacks bloqueados; controle
   timeouts de rede e recursos dentro do handler.
