@@ -110,6 +110,21 @@ class TaskQueueWorkerReportsTest {
     }
 
     @Test
+    void workerDiagnosticMatchesBoundedStoredDiagnostic() {
+        ReliableTaskQueue q = queue(1);
+        q.submit(ReliableTaskQueue.Request.immediate("error", "fixture"));
+        var attempt = TaskQueueWorker.processOne(q, payload -> {
+            throw new java.io.IOException("first\nsecond\u2028third\u202E" + "x".repeat(300));
+        });
+        assertEquals(TaskQueueWorker.Outcome.DEAD_LETTER, attempt.outcome());
+        assertEquals(160, attempt.error().length());
+        assertEquals(q.inspect("error").orElseThrow().lastError(), attempt.error());
+        assertFalse(attempt.error().contains("\n"));
+        assertFalse(attempt.error().contains("\u2028"));
+        assertFalse(attempt.error().contains("\u202E"));
+    }
+
+    @Test
     void workerDoesNotSwallowAssertionErrors() {
         ReliableTaskQueue q = queue(2);
         q.submit(ReliableTaskQueue.Request.immediate("assertion", "payload"));

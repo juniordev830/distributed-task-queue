@@ -74,8 +74,8 @@ public final class TaskQueueWorker {
             return new Attempt(lease.id(), lease.attempt(),
                     acknowledged ? Outcome.SUCCEEDED : Outcome.STALE, "");
         } catch (Exception error) {
-            String message = error.getClass().getSimpleName()
-                    + (error.getMessage() == null ? "" : ": " + error.getMessage());
+            String message = ReliableTaskQueue.sanitizeFailureReason(error.getClass().getSimpleName()
+                    + (error.getMessage() == null ? "" : ": " + error.getMessage()));
             try {
                 ReliableTaskQueue.FailureOutcome result =
                         queue.fail(lease.id(), lease.token(), message);

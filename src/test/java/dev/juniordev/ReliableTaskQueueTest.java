@@ -592,6 +592,15 @@ class ReliableTaskQueueTest {
     }
 
     @Test
+    void truncatingDiagnosticNeverLeavesAnUnpairedSurrogate() {
+        ReliableTaskQueue q = queue(new MutableClock());
+        q.submit(ReliableTaskQueue.Request.immediate("unicode", "fixture"));
+        var lease = q.claim().orElseThrow();
+        q.fail("unicode", lease.token(), "x".repeat(159) + "\uD83D\uDE00");
+        assertEquals("x".repeat(159), q.inspect("unicode").orElseThrow().lastError());
+    }
+
+    @Test
     void batchClaimsAtMostAvailableAndRejectsInvalidLimit() {
         MutableClock clock = new MutableClock();
         ReliableTaskQueue q = queue(clock);
