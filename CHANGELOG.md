@@ -2,6 +2,8 @@
 
 ## Não lançado
 
+- Evita executar o mesmo callback duas vezes pelo adaptador com o mesmo lease, inclusive com chamadas concorrentes; novas reservas após retry continuam disponíveis.
+
 - Limita e higieniza o diagnóstico retornado pelo worker com a mesma regra da fila, evitando separadores de linha e corte inválido de pares Unicode.
 
 ## 0.1.1

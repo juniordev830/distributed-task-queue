@@ -115,6 +115,7 @@ public final class ReliableTaskQueue {
         private String token;
         private String lastError;
         private int attempts;
+        private boolean workerStarted;
         private long changedAt;
 
         private Entry(Request request, long sequence, long now, long availableAt,
@@ -249,6 +250,7 @@ public final class ReliableTaskQueue {
         }
         candidate.state = State.LEASED;
         candidate.attempts++;
+        candidate.workerStarted = false;
         candidate.token = UUID.randomUUID().toString();
         candidate.leaseUntil = leaseDeadline(candidate, now, config.visibilityTimeout().toMillis());
         candidate.changedAt = now;
@@ -283,7 +285,7 @@ public final class ReliableTaskQueue {
         long now = observeTime();
         for (Lease lease : leases) {
             Entry entry = currentLease(lease.id(), lease.token());
-            if (entry == null) {
+            if (entry == null || entry.workerStarted) {
                 continue;
             }
             entry.attempts--;
@@ -299,18 +301,23 @@ public final class ReliableTaskQueue {
         }
     }
 
-    // Read only this claim. Normal queue operations still apply expiration and retries.
-    synchronized boolean isCurrentLease(Lease lease) {
+    // Atomically permit one worker invocation per lease. Normal queue operations
+    // still apply expiration and retries; user callbacks run outside the lock.
+    synchronized boolean beginWorkerExecution(Lease lease) {
         Entry entry = currentLease(lease.id(), lease.token());
         // A public Lease record can be reconstructed by a caller. Validate the
         // immutable claim contents before the worker uses its payload.
         // Do not compare deadlines: extendLease can legitimately change them.
-        if (entry == null || entry.attempts != lease.attempt()
+        if (entry == null || entry.workerStarted || entry.attempts != lease.attempt()
                 || !entry.payload.equals(lease.payload())) {
             return false;
         }
         long now = observeTime();
-        return now < entry.leaseUntil && (entry.expiresAt == null || now < entry.expiresAt);
+        if (now >= entry.leaseUntil || (entry.expiresAt != null && now >= entry.expiresAt)) {
+            return false;
+        }
+        entry.workerStarted = true;
+        return true;
     }
 
     public synchronized boolean acknowledge(String id, String token) {

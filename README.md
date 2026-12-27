@@ -32,7 +32,7 @@ flowchart TD
         caller -->|"submete, agenda e consulta"| queue
         caller -->|"processa uma tarefa ou lote"| worker
         caller -->|"solicita relatório"| reports
-        worker -->|"reserva e confirma ou sinaliza falha"| queue
+        worker -->|"reserva · inicia uma vez por lease · confirma/falha"| queue
         worker -->|"chama o handler fora da trava"| handler
         reports -->|"lê listagens e histórico"| queue
         legacy -->|"mantém prontas e falhas"| basic
@@ -157,7 +157,10 @@ A expiração de leases é detectada em `sweep` ou na próxima operação; não
 há processo em segundo plano. Antes de chamar o handler, o worker confere
 se o lease ainda é válido e se seus payload e número da tentativa correspondem
 à reserva original. Se o lease estiver adulterado, vencido, cancelado ou reatribuído,
-retorna `STALE` sem executar o handler. Uma extensão legítima continua válida. A fila não impede que o lease se
+retorna `STALE` sem executar o handler. Uma extensão legítima continua válida.
+O início pelo adaptador `TaskQueueWorker` é reservado atomicamente: uma segunda chamada
+com o mesmo lease recebe `STALE`, mesmo enquanto o primeiro callback está em execução.
+Uma nova reserva válida após retry pode executar novamente. A fila não impede que o lease se
 torne inválido após a verificação nem interrompe um handler em andamento:
 o ACK será recusado e efeitos externos precisam continuar idempotentes.
 
