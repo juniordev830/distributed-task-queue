@@ -300,6 +300,51 @@ class TaskQueueWorkerReportsTest {
     }
 
     @Test
+    void concurrentExecutionOfSameClaimStartsOnlyOneHandler() throws Exception {
+        var q = queueWithShortLease(new ReliableTaskQueueTest.MutableClock());
+        q.submit(ReliableTaskQueue.Request.immediate("shared", "fictitious"));
+        var lease = q.claim().orElseThrow();
+        var started = new CountDownLatch(1);
+        var release = new CountDownLatch(1);
+        var calls = new AtomicInteger();
+        var worker = Executors.newSingleThreadExecutor();
+        try {
+            var first = worker.submit(() -> TaskQueueWorker.execute(q, payload -> {
+                calls.incrementAndGet();
+                started.countDown();
+                assertTrue(release.await(5, TimeUnit.SECONDS));
+            }, lease));
+            assertTrue(started.await(5, TimeUnit.SECONDS));
+            assertEquals(TaskQueueWorker.Outcome.STALE,
+                    TaskQueueWorker.execute(q, payload -> calls.incrementAndGet(), lease).outcome());
+            assertEquals(ReliableTaskQueue.State.LEASED, q.inspect(lease.id()).orElseThrow().state());
+            release.countDown();
+            assertEquals(TaskQueueWorker.Outcome.SUCCEEDED, first.get(5, TimeUnit.SECONDS).outcome());
+            assertEquals(1, calls.get());
+            assertEquals(1, q.stats().deliveries());
+        } finally {
+            release.countDown();
+            worker.shutdownNow();
+        }
+    }
+
+    @Test
+    void freshLeaseCanExecuteAfterPreviousHandlerFailing() {
+        var q = queueWithShortLease(new ReliableTaskQueueTest.MutableClock());
+        q.submit(ReliableTaskQueue.Request.immediate("retried", "fictitious"));
+        var first = q.claim().orElseThrow();
+        assertEquals(TaskQueueWorker.Outcome.RETRY_SCHEDULED,
+                TaskQueueWorker.execute(q, payload -> { throw new java.io.IOException(); }, first).outcome());
+        var second = q.claim().orElseThrow();
+        assertNotEquals(first.token(), second.token());
+        assertEquals(TaskQueueWorker.Outcome.STALE,
+                TaskQueueWorker.execute(q, payload -> fail("old lease started"), first).outcome());
+        assertEquals(TaskQueueWorker.Outcome.SUCCEEDED,
+                TaskQueueWorker.execute(q, payload -> assertEquals("fictitious", payload), second).outcome());
+        assertEquals(2, q.stats().deliveries());
+    }
+
+    @Test
     void leaseRemainsExecutableAfterExtension() {
         var clock = new ReliableTaskQueueTest.MutableClock();
         var q = queueWithShortLease(clock);
