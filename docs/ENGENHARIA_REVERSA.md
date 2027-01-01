@@ -2,7 +2,7 @@
 
 ## Objetivo e fluxo
 
-Processamento de tarefas com tentativas e acompanhamento de estado. ReliableTaskQueue mantém o ciclo de estado e as concessões, TaskQueueWorker aplica o processamento e TaskQueueReports consolida visões.
+Processamento de tarefas com tentativas e acompanhamento de estado. ReliableTaskQueue mantém o ciclo de estado e as concessões, TaskQueueWorker aplica o processamento e separa falhas do callback de falhas da confirmação na fila. TaskQueueReports consolida visões.
 
 **Tecnologias identificadas** · Java.
 

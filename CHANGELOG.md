@@ -2,6 +2,16 @@
 
 ## Não lançado
 
+- Acrescenta resumo de prazos de leases ativos por horizonte inclusivo, com JSON agregado e próximo prazo, sem identificação das tarefas.
+
+- Impede reserva e execução por `processOne` quando a thread já está interrompida; retorna `NO_JOB` e preserva a flag.
+
+- Impede a reserva de tarefas por um chamador de execução paralela já interrompido.
+
+- Adiciona snapshot operacional agregado e JSON, com estatísticas e disponibilidade no mesmo instante observado.
+
+- Propaga falha de infraestrutura durante a confirmação de um callback concluído, sem registrá-la como falha do handler nem reagendar imediatamente a tarefa. A recuperação pelo lease continua aplicável.
+
 - Evita executar o mesmo callback duas vezes pelo adaptador com o mesmo lease, inclusive com chamadas concorrentes; novas reservas após retry continuam disponíveis.
 
 - Limita e higieniza o diagnóstico retornado pelo worker com a mesma regra da fila, evitando separadores de linha e corte inválido de pares Unicode.

@@ -53,6 +53,25 @@ class TaskQueueWorkerReportsTest {
     }
 
     @Test
+    void processOneDoesNotReserveJobsWhenAlreadyInterrupted() {
+        var q = queue(2);
+        q.submit(ReliableTaskQueue.Request.immediate("waiting", "fixture"));
+        try {
+            Thread.currentThread().interrupt();
+            var attempt = TaskQueueWorker.processOne(q, payload -> fail("unexpected handler"));
+            assertEquals(TaskQueueWorker.Outcome.NO_JOB, attempt.outcome());
+            assertTrue(Thread.currentThread().isInterrupted());
+            assertEquals(0, q.inspect("waiting").orElseThrow().attempts());
+            assertEquals(0, q.stats().deliveries());
+            assertEquals(ReliableTaskQueue.State.READY, q.inspect("waiting").orElseThrow().state());
+        } finally {
+            Thread.interrupted();
+        }
+        assertEquals(TaskQueueWorker.Outcome.SUCCEEDED,
+                TaskQueueWorker.processOne(q, payload -> {}).outcome());
+    }
+
+    @Test
     void drainDoesNotReserveJobsWhenAlreadyInterrupted() {
         var q = queue(2);
         q.submit(ReliableTaskQueue.Request.immediate("waiting", "waiting"));
@@ -63,6 +82,25 @@ class TaskQueueWorkerReportsTest {
             assertEquals(0, q.inspect("waiting").orElseThrow().attempts());
         } finally {
             Thread.interrupted();
+        }
+    }
+
+    @Test
+    void parallelDoesNotReserveJobsWhenCallerAlreadyInterrupted() {
+        var q = queue(2);
+        q.submit(ReliableTaskQueue.Request.immediate("waiting", "waiting"));
+        var executor = Executors.newSingleThreadExecutor();
+        try {
+            Thread.currentThread().interrupt();
+            assertThrows(InterruptedException.class,
+                    () -> TaskQueueWorker.parallel(q, payload -> fail("unexpected handler"), executor, 1));
+            assertTrue(Thread.currentThread().isInterrupted());
+            assertEquals(0, q.inspect("waiting").orElseThrow().attempts());
+            assertEquals(0, q.stats().deliveries());
+            assertEquals(ReliableTaskQueue.State.READY, q.inspect("waiting").orElseThrow().state());
+        } finally {
+            Thread.interrupted();
+            executor.shutdownNow();
         }
     }
 
@@ -90,6 +128,43 @@ class TaskQueueWorkerReportsTest {
         assertEquals(1, calls.get());
         assertEquals(1, q.stats().succeeded());
         assertEquals(0, q.stats().active());
+    }
+
+    @Test
+    void acknowledgementFailureIsNotRecordedAsHandlerFailure() {
+        var failNextRead = new java.util.concurrent.atomic.AtomicBoolean();
+        var unavailable = new IllegalStateException("clock unavailable");
+        Clock clock = new Clock() {
+            @Override public java.time.ZoneId getZone() { return ZoneOffset.UTC; }
+            @Override public Clock withZone(java.time.ZoneId zone) { return this; }
+            @Override public Instant instant() {
+                if (failNextRead.getAndSet(false)) throw unavailable;
+                return Instant.EPOCH;
+            }
+        };
+        var q = new ReliableTaskQueue(new ReliableTaskQueue.Config(
+                50, 2, Duration.ofSeconds(5), Duration.ZERO,
+                Duration.ZERO, 500, 100), clock);
+        q.submit(ReliableTaskQueue.Request.immediate("confirmation", "fixture"));
+        var lease = q.claim().orElseThrow();
+        var calls = new AtomicInteger();
+
+        assertSame(unavailable, assertThrows(IllegalStateException.class,
+                () -> TaskQueueWorker.execute(q, payload -> {
+                    calls.incrementAndGet();
+                    failNextRead.set(true);
+                }, lease)));
+
+        var view = q.inspect(lease.id()).orElseThrow();
+        assertEquals(1, calls.get());
+        assertEquals(ReliableTaskQueue.State.LEASED, view.state());
+        assertEquals(1, view.attempts());
+        assertNull(view.lastError());
+        assertEquals(0, q.stats().retries());
+        assertEquals(TaskQueueWorker.Outcome.STALE,
+                TaskQueueWorker.execute(q, payload -> fail("duplicate handler"), lease).outcome());
+        assertTrue(q.acknowledge(lease.id(), lease.token()));
+        assertEquals(1, q.stats().succeeded());
     }
 
     @Test
