@@ -103,6 +103,14 @@ public final class ReliableTaskQueue {
     public record Readiness(int claimable, int scheduled, int expiringBeforeAvailable,
                             Long nextAvailableAtMillis) {}
 
+    /** Consistent aggregate diagnostics at a single observed queue time. */
+    public record OperationalSnapshot(long observedAtMillis, Stats stats, Readiness readiness) {}
+
+    /** Aggregate of current live leases, with a relative inclusive deadline horizon. */
+    public record LeaseDeadlineSummary(long observedAtMillis, long horizonMillis,
+                                       int leased, int withinHorizon, int beyondHorizon,
+                                       Long nextDeadlineMillis) {}
+
     private static final class Entry {
         private final String id;
         private final String payload;
@@ -542,6 +550,10 @@ public final class ReliableTaskQueue {
     public synchronized Readiness readiness() {
         long now = observeTime();
         sweepInternal(now);
+        return readinessAt(now);
+    }
+
+    private Readiness readinessAt(long now) {
         int claimable = 0;
         int scheduled = 0;
         int expiring = 0;
@@ -562,6 +574,10 @@ public final class ReliableTaskQueue {
 
     public synchronized Stats stats() {
         sweepInternal(observeTime());
+        return statsAt();
+    }
+
+    private Stats statsAt() {
         int ready = 0;
         int leased = 0;
         int succeeded = 0;
@@ -580,6 +596,40 @@ public final class ReliableTaskQueue {
         }
         return new Stats(ready, leased, succeeded, dead, cancelled, expired,
                 submissions, deliveries, retries, leaseTimeouts);
+    }
+
+    /**
+     * Sweep once and obtain consistent counters and readiness under one monitor.
+     * Like stats() and readiness(), normal expiry and retry transitions may occur.
+     */
+    public synchronized OperationalSnapshot operationalSnapshot() {
+        long now = observeTime();
+        sweepInternal(now);
+        return new OperationalSnapshot(now, statsAt(), readinessAt(now));
+    }
+
+    /**
+     * Sweeps once, then summarizes remaining leases without reserving or invoking work.
+     * Deadline includes the TTL cap. A lease at its deadline is swept, not counted.
+     */
+    public synchronized LeaseDeadlineSummary leaseDeadlineSummary(long horizonMillis) {
+        if (horizonMillis < 0) {
+            throw new IllegalArgumentException("horizonMillis must be nonnegative");
+        }
+        long now = observeTime();
+        sweepInternal(now);
+        long cutoff = plus(now, horizonMillis);
+        int within = 0;
+        int beyond = 0;
+        Long next = null;
+        for (Entry entry : entries.values()) {
+            if (entry.state != State.LEASED) continue;
+            long deadline = entry.leaseUntil;
+            if (deadline <= cutoff) within++;
+            else beyond++;
+            if (next == null || deadline < next) next = deadline;
+        }
+        return new LeaseDeadlineSummary(now, horizonMillis, within + beyond, within, beyond, next);
     }
 
     public synchronized int purgeTerminal(Duration olderThan) {

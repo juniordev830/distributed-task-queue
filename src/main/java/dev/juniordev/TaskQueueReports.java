@@ -123,6 +123,34 @@ public final class TaskQueueReports {
         return out.append('}').toString();
     }
 
+    /** Aggregate diagnostic JSON; no task IDs, payloads, lease tokens or errors. */
+    public static String operationalJson(ReliableTaskQueue.OperationalSnapshot snapshot) {
+        Objects.requireNonNull(snapshot, "snapshot");
+        StringBuilder out = new StringBuilder("{");
+        number(out, "observedAtMillis", snapshot.observedAtMillis());
+        return out.append(",\"stats\":").append(statsJson(snapshot.stats()))
+                .append(",\"readiness\":").append(readinessJson(snapshot.readiness()))
+                .append('}').toString();
+    }
+
+    /** Aggregate deadline JSON, without identifiers, payloads, tokens or errors. */
+    public static String leaseDeadlineJson(ReliableTaskQueue.LeaseDeadlineSummary summary) {
+        Objects.requireNonNull(summary, "summary");
+        StringBuilder out = new StringBuilder("{");
+        number(out, "observedAtMillis", summary.observedAtMillis());
+        out.append(',');
+        number(out, "horizonMillis", summary.horizonMillis());
+        out.append(',');
+        number(out, "leased", summary.leased());
+        out.append(',');
+        number(out, "withinHorizon", summary.withinHorizon());
+        out.append(',');
+        number(out, "beyondHorizon", summary.beyondHorizon());
+        out.append(',');
+        nullableNumber(out, "nextDeadlineMillis", summary.nextDeadlineMillis());
+        return out.append('}').toString();
+    }
+
     public static String statsJson(ReliableTaskQueue.Stats stats) {
         Objects.requireNonNull(stats, "stats");
         StringBuilder out = new StringBuilder("{");

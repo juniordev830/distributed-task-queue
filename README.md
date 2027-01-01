@@ -21,8 +21,8 @@ flowchart TD
         subgraph API["Biblioteca · APIs independentes"]
             legacy("Fila original<br/>TaskQueue.java")
             queue("Fila confiável · tempo não regressivo<br/>ReliableTaskQueue.java")
-            worker("Adaptador de execução · diagnóstico limitado<br/>TaskQueueWorker.java")
-            reports("Exportação de consultas<br/>TaskQueueReports.java")
+            worker("Adaptador de execução · guarda pré-reserva e despacho<br/>TaskQueueWorker.java")
+            reports("Exportação de consultas · snapshot e prazos de leases<br/>TaskQueueReports.java")
         end
         subgraph MEM["Estado em memória · mesmo processo"]
             basic("Prontas e falhas<br/>filas do módulo original")
@@ -34,7 +34,7 @@ flowchart TD
         caller -->|"solicita relatório"| reports
         worker -->|"reserva · inicia uma vez por lease · confirma/falha"| queue
         worker -->|"chama o handler fora da trava"| handler
-        reports -->|"lê listagens e histórico"| queue
+        reports -->|"lê listagens, histórico, snapshot e prazos agregados"| queue
         legacy -->|"mantém prontas e falhas"| basic
         queue -->|"mantém estados e histórico"| reliable
 
@@ -164,12 +164,30 @@ Uma nova reserva válida após retry pode executar novamente. A fila não impede
 torne inválido após a verificação nem interrompe um handler em andamento:
 o ACK será recusado e efeitos externos precisam continuar idempotentes.
 
+Se o chamador de `processOne` já estiver interrompido, retorna `NO_JOB` sem
+reservar uma tarefa, alterar o contador de entregas ou chamar o handler. A flag
+permanece ativa; `NO_JOB` também representa ausência de tarefa, portanto consulte
+a flag para distinguir interrupção.
+
 `TaskQueueWorker.drain` executa um lote sequencial e para de reservar tarefas
 quando a thread é interrompida. Se o handler lançar `InterruptedException`,
 a tentativa segue a política normal de falha e a flag de interrupção é
-restaurada depois. `parallel` usa um
+restaurada depois. Se o chamador de `parallel` já estiver interrompido,
+o método lança `InterruptedException` sem reservar tarefas e mantém a flag.
+Uma interrupção depois do despacho não cancela automaticamente os callbacks.
+`parallel` usa um
 `ExecutorService` fornecido pelo chamador. Se o executor lançar `RejectedExecutionException`, os trabalhos que ele não aceitou voltam à fila sem gastar uma tentativa, respeitando a validade original. Os já aceitos continuam, e a exceção é reportada ao chamador. O executor deve sinalizar rejeição em vez de descartar tarefas silenciosamente. Nenhum handler é executado sob
-o lock interno da fila. `TaskQueueReports` exporta CSV com proteção contra
+o lock interno da fila. Uma exceção da própria fila ao confirmar um handler
+que retornou normalmente (por exemplo, falha de leitura do relógio) é
+propagada, não tratada como falha de processamento. Não há retry imediato
+nem diagnóstico de handler gravado por essa exceção; o lease continua
+sujeito às regras normais de validade e expiração. Se o chamador detiver o
+lease de `execute`, poderá tentar confirmar novamente enquanto válido,
+sem executar o callback outra vez. Em `processOne` ou `drain`, a expiração
+normal recupera a reserva se não houver confirmação. O executor paralelo
+reporta a falha de infraestrutura como exceção, sem cancelar automaticamente
+os demais trabalhos aceitos. A recuperação por expiração pode repetir efeitos
+externos; handlers ainda precisam ser idempotentes. `TaskQueueReports` exporta CSV com proteção contra
 fórmulas de planilha, inclusive após espaços ou BOM, JSON com escaping, trilha de auditoria e métricas
 compatíveis com Prometheus.
 
@@ -259,3 +277,40 @@ visibilidade pública do código não equivale a autorização de redistribuiç�
 comercial. O JAR é preparado para validação técnica; a distribuição depende
 da decisão do proprietário sobre os direitos de uso. Não há release comercial
 publicada.
+
+### Diagnóstico operacional consistente
+
+Use uma única leitura para apresentar simultaneamente os contadores e a
+disponibilidade da fila, sem expor identificadores, payloads, tokens ou erros:
+
+```java
+var snapshot = queue.operationalSnapshot();
+System.out.println(TaskQueueReports.operationalJson(snapshot));
+```
+
+O instante observado em milissegundos, as estatísticas e a disponibilidade
+pertencem à mesma operação sincronizada. Assim, uma expiração ou o timeout de
+um lease não pode ocorrer entre os dois conjuntos de contadores. A consulta
+executa a varredura normal da fila; pode registrar transições de expiração e
+retry, mas não reserva tarefas nem executa callbacks. O retrato imutável
+continua válido como registro daquele instante; não representa uma fila
+distribuída nem um histórico durável. Totais podem revelar volume operacional,
+portanto compartilhe somente com destinatários autorizados.
+
+### Panorama de prazos das reservas
+
+```java
+var deadlines = queue.leaseDeadlineSummary(5_000);
+System.out.println(TaskQueueReports.leaseDeadlineJson(deadlines));
+```
+
+O horizonte em milissegundos é não negativo e inclusivo. A consulta observa
+o relógio uma vez, executa a varredura normal e conta somente reservas ainda
+ativas, separando as que atingem o prazo até o horizonte e as posteriores.
+O próximo prazo é nulo quando não há reservas. O prazo considera o menor
+entre o timeout de visibilidade e o TTL; não é previsão de conclusão do
+handler. A soma de horizonte com instante satura no maior long representável.
+Não cria reservas nem executa trabalho; transições normais de expiração e
+retry podem ocorrer durante a varredura. O JSON não inclui identificadores,
+payloads, tokens ou erros. Totais e prazos ainda podem revelar informações
+operacionais; a agregação não garante anonimização.

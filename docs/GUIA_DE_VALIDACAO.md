@@ -72,3 +72,25 @@ Os testes usam um relógio fictício que aceita uma única leitura por operaçã
 Submissão, reserva em lote, expiração, retry, cancelamento, confirmação, replay
 e expurgo compartilham o instante com a auditoria; falha da primeira leitura
 não altera a fila. Isso não simula falhas fatais da JVM nem persistência.
+
+Regressão do worker: use relógio que falha uma vez, imediatamente após
+o retorno normal do handler e antes do ACK. Confirme que a exceção é
+propagada, o lease mantém a tentativa em andamento sem retry nem erro de
+handler registrado, a mesma reserva não executa outro callback e o ACK
+pode ser repetido com o token ainda válido. A expiração normal permanece
+ativa; não se trata de garantia de execução exatamente uma vez.
+
+Valide o snapshot operacional com um relógio que avança a cada leitura:
+submissão de tarefa para dois segundos no futuro, consulta após um segundo
+e nova consulta no limite de disponibilidade. Cada consulta deve ler o relógio
+uma única vez, manter as estatísticas e readiness coerentes e não expor
+payloads ou identificadores no JSON. Verifique também expiração de TTL e
+timeout de lease, com retry agendado além do TTL.
+
+
+Valide também o panorama de prazos de reserva: use duas tarefas fictícias
+com leases limitados a três e dez segundos. No horizonte de três segundos,
+uma deve aparecer dentro do horizonte e uma depois; ao atingir o primeiro
+prazo, a varredura deve excluir a reserva expirada. Verifique horizonte
+negativo (rejeitado antes da leitura do relógio), zero, horizonte máximo,
+ausência de reservas e ausência de detalhes individuais na serialização.

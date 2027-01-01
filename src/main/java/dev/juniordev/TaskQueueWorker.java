@@ -52,9 +52,13 @@ public final class TaskQueueWorker {
         }
     }
 
+    /** Returns NO_JOB without reserving work if the caller is already interrupted. */
     public static Attempt processOne(ReliableTaskQueue queue, Handler handler) {
         Objects.requireNonNull(queue, "queue");
         Objects.requireNonNull(handler, "handler");
+        if (Thread.currentThread().isInterrupted()) {
+            return new Attempt("", 0, Outcome.NO_JOB, "");
+        }
         return queue.claim()
                 .map(lease -> execute(queue, handler, lease))
                 .orElse(new Attempt("", 0, Outcome.NO_JOB, ""));
@@ -70,9 +74,6 @@ public final class TaskQueueWorker {
         }
         try {
             handler.handle(lease.payload());
-            boolean acknowledged = queue.acknowledge(lease.id(), lease.token());
-            return new Attempt(lease.id(), lease.attempt(),
-                    acknowledged ? Outcome.SUCCEEDED : Outcome.STALE, "");
         } catch (Exception error) {
             String message = ReliableTaskQueue.sanitizeFailureReason(error.getClass().getSimpleName()
                     + (error.getMessage() == null ? "" : ": " + error.getMessage()));
@@ -86,6 +87,12 @@ public final class TaskQueueWorker {
                 }
             }
         }
+        // A queue/clock failure while confirming successful processing is not
+        // a handler failure. Propagate it without falsely scheduling a retry;
+        // the lease remains subject to ordinary acknowledgement/expiration.
+        boolean acknowledged = queue.acknowledge(lease.id(), lease.token());
+        return new Attempt(lease.id(), lease.attempt(),
+                acknowledged ? Outcome.SUCCEEDED : Outcome.STALE, "");
     }
 
     private static Outcome map(ReliableTaskQueue.FailureOutcome outcome) {
@@ -126,6 +133,10 @@ public final class TaskQueueWorker {
         Objects.requireNonNull(executor, "executor");
         if (parallelism < 1 || parallelism > 256) {
             throw new IllegalArgumentException("parallelism must be 1..256");
+        }
+        // A cancelled caller must not reserve or dispatch otherwise ready jobs.
+        if (Thread.currentThread().isInterrupted()) {
+            throw new InterruptedException("interrupted before dispatch");
         }
         List<ReliableTaskQueue.Lease> leases = queue.claimBatch(parallelism);
         List<Future<Attempt>> futures = new ArrayList<>();
